@@ -8,7 +8,7 @@
 
 ## GitHub 简介（建议直接填到 Repository Description）
 
-> Minimal Windows Douyin client with two views (Swipe & Grid), search history, one-click video download, and smart background Eco-Suspend (zero ads/AI/live/sidebar).
+> 极简无打扰的 Windows 抖音客户端（滑动/选看双模式、搜索记录、一键下载、智能后台冻结；去广告/AI/直播/侧边栏）。 | Minimal Windows Douyin client with Swipe & Grid views, search history, one-click download, and smart Eco-Suspend.
 
 ---
 

@@ -81,7 +81,15 @@ dotnet publish -c Release -r win-x64 --no-self-contained -o ./publish
 
 输出单文件：`./publish/DouyinLite.exe`（约 **2.0 MB**）。
 
-仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签（例如 `v3.1.0`）时，GitHub Actions 会自动云端编译并上传 `DouyinLite.exe` 到 Releases。
+仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)：推送 `v*` 标签（例如 `v3.1.1`）时，GitHub Actions 会自动云端编译并上传 `DouyinLite.exe` 与 `SHA256SUMS.txt` 到 Releases，同时生成 GitHub 官方 **Build Provenance Attestation** 构建溯源证明：
+
+```powershell
+# 校验下载文件哈希
+Get-FileHash .\DouyinLite.exe -Algorithm SHA256
+
+# 校验 GitHub 云端构建溯源（需 GitHub CLI）
+gh attestation verify .\DouyinLite.exe --repo kiqi1/DouyinLite
+```
 
 ---
 

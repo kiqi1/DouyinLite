@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows:
@@ -24,15 +26,31 @@ jobs:
       - name: Publish single-file executable
         run: dotnet publish -c Release -r win-x64 --no-self-contained -o ./publish
 
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path ./publish/DouyinLite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DouyinLite.exe" | Set-Content -Path ./publish/SHA256SUMS.txt -Encoding ASCII
+          Get-Content ./publish/SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ./publish/DouyinLite.exe
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: DouyinLite-win-x64
-          path: ./publish/DouyinLite.exe
+          path: |
+            ./publish/DouyinLite.exe
+            ./publish/SHA256SUMS.txt
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ./publish/DouyinLite.exe
+          files: |
+            ./publish/DouyinLite.exe
+            ./publish/SHA256SUMS.txt
           generate_release_notes: true

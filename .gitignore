@@ -1,0 +1,29 @@
+# .NET build artifacts
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.cache
+*.pdb
+*.log
+
+# Executables / generated packages
+*.exe
+*.dll
+*.nupkg
+
+# User data & sensitive files (never commit!)
+cookies.txt
+*cookie*.txt
+*.env
+.env*
+Thumbnails/
+Profile/
+Downloads/
+
+# IDE / OS
+.vs/
+.vscode/
+Thumbs.db
+.DS_Store

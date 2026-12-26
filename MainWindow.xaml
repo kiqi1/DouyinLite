@@ -87,7 +87,9 @@
                         VerticalAlignment="Center"
                         Margin="12,0"
                         MaxWidth="520"
-                        MinWidth="120">
+                        MinWidth="120"
+                        Cursor="IBeam"
+                        MouseLeftButtonDown="SearchBoxBorder_MouseLeftButtonDown">
                     <Border.Style>
                         <Style TargetType="Border">
                             <Style.Triggers>
@@ -112,7 +114,8 @@
                               Width="14" Height="14"
                               Stretch="Uniform"
                               VerticalAlignment="Center"
-                              Margin="10,0,6,0"/>
+                              Margin="10,0,6,0"
+                              IsHitTestVisible="False"/>
 
                         <TextBox x:Name="TxtSearch"
                                  Grid.Column="1"
@@ -124,7 +127,7 @@
                                  FontSize="12.5"
                                  Padding="0"
                                  GotKeyboardFocus="TxtSearch_GotKeyboardFocus"
-                                 PreviewMouseLeftButtonDown="TxtSearch_PreviewMouseLeftButtonDown"
+                                 LostKeyboardFocus="TxtSearch_LostKeyboardFocus"
                                  TextChanged="TxtSearch_TextChanged"
                                  KeyDown="TxtSearch_KeyDown"/>
                         <TextBlock x:Name="TxtPlaceholder"
@@ -148,12 +151,13 @@
                                   Stretch="Uniform"/>
                         </Button>
 
-                        <!-- Native Popup renders in its own HWND cleanly above WebView2 -->
+                        <!-- StaysOpen=True so popup NEVER captures mouse/keyboard focus away from TxtSearch! -->
                         <Popup x:Name="SearchHistoryPopup"
                                PlacementTarget="{Binding ElementName=SearchBoxBorder}"
                                Placement="Bottom"
                                VerticalOffset="4"
-                               StaysOpen="False"
+                               StaysOpen="True"
+                               Focusable="False"
                                AllowsTransparency="True"
                                PopupAnimation="Fade">
                             <Border Width="{Binding ActualWidth, ElementName=SearchBoxBorder}"

@@ -259,6 +259,7 @@ public partial class MainWindow : Window
 
     private void Window_Deactivated(object sender, EventArgs e)
     {
+        SearchHistoryPopup.IsOpen = false;
         if (_isDownloading || Web.CoreWebView2 == null) return;
         _softEcoTimer.Stop();
         _softEcoTimer.Start();
@@ -625,6 +626,8 @@ public partial class MainWindow : Window
                           max-height: 0 !important;
                           overflow: hidden !important;
                           opacity: 0 !important;
+                          visibility: hidden !important;
+                          clip-path: inset(100%) !important;
                           pointer-events: none !important;
                         }
                         #douyin-right-container, #root > div > div > main, main {
@@ -983,11 +986,26 @@ public partial class MainWindow : Window
     private async void BtnRefreshActive_Click(object sender, RoutedEventArgs e) =>
         await RefreshActiveFeedAsync();
 
-    private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
-        ShowSearchHistoryPopup();
+    private void SearchBoxBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!TxtSearch.IsKeyboardFocused)
+            TxtSearch.Focus();
+    }
 
-    private void TxtSearch_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
-        ShowSearchHistoryPopup();
+    private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, ShowSearchHistoryPopup);
+    }
+
+    private void TxtSearch_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        // Delay slightly so clicking a history row or delete button fires before closing
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!TxtSearch.IsKeyboardFocused && !SearchHistoryPopup.IsMouseOver)
+                SearchHistoryPopup.IsOpen = false;
+        });
+    }
 
     private void ShowSearchHistoryPopup()
     {

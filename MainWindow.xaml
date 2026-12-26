@@ -182,13 +182,13 @@
                     <!-- Login Button (shown when signed out) -->
                     <Button x:Name="BtnLogin" Content="登录" Style="{StaticResource LoginBtn}" Click="BtnLogin_Click" ToolTip="打开抖音官方登录弹窗"/>
 
-                    <!-- Circular User Avatar (auto-shown after signing in!) -->
+                    <!-- Circular User Avatar (auto-shown after signing in; click opens account menu!) -->
                     <Grid x:Name="AvatarWrap"
                           Width="30" Height="30"
                           Visibility="Collapsed"
                           Cursor="Hand"
-                          MouseLeftButtonUp="BtnLogin_Click"
-                          ToolTip="已登录抖音账号">
+                          MouseLeftButtonUp="AvatarWrap_Click"
+                          ToolTip="账号与偏好菜单">
                         <Ellipse Stroke="#FFFE2C55" StrokeThickness="1.5">
                             <Ellipse.Fill>
                                 <ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill"/>

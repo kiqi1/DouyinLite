@@ -17,6 +17,7 @@ namespace DouyinLite;
 
 internal sealed class CapturedVideo
 {
+    public required string Key { get; init; }
     public required string Url { get; init; }
     public long ContentLength { get; set; }
     public string PageUrl { get; set; } = "";
@@ -62,6 +63,7 @@ public partial class MainWindow : Window
 
     private enum EcoState { Active, SoftBackground, DeepSleep }
 
+    private readonly AppSettings _settings;
     private readonly string _profileDir;
     private readonly string _downloadDir;
     private readonly HttpClient _http;
@@ -74,6 +76,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _avatarTimer;
 
+    private CancellationTokenSource? _downloadCts;
+    private string? _lastSavedFilePath;
     private EcoState _ecoState = EcoState.Active;
     private bool _wantSwipeMode = true;
     private bool _isDownloading;
@@ -88,6 +92,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        _settings = AppSettings.Load();
+        _wantSwipeMode = _settings.LastSwipeMode;
+        ApplyWindowSettings();
 
         _profileDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -117,20 +125,24 @@ public partial class MainWindow : Window
                 await EnterSoftBackgroundAsync();
         };
 
-        // Stage 2: Enter deep sleep (TrySuspend + working-set trim) after 45s unfocused
+        // Stage 2: Enter deep sleep (TrySuspend + working-set trim) after 45s unfocused (when AutoPauseOnBlur is on)
         _deepSleepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
         _deepSleepTimer.Tick += async (_, _) =>
         {
             _deepSleepTimer.Stop();
-            if (!IsActive && !_isDownloading)
+            if (!IsActive && !_isDownloading && _settings.AutoPauseOnBlur)
                 await EnterDeepSleepAsync();
         };
 
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            if (!_isDownloading) TxtDownloadLabel.Text = "下载";
+            if (!_isDownloading)
+            {
+                _lastSavedFilePath = null;
+                TxtDownloadLabel.Text = "下载";
+            }
         };
 
         _avatarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -141,6 +153,68 @@ public partial class MainWindow : Window
         };
     }
 
+    private void ApplyWindowSettings()
+    {
+        if (_settings.Width >= MinWidth && _settings.Width <= SystemParameters.VirtualScreenWidth + 50)
+            Width = _settings.Width;
+        if (_settings.Height >= MinHeight && _settings.Height <= SystemParameters.VirtualScreenHeight + 50)
+            Height = _settings.Height;
+
+        if (_settings.Left.HasValue && _settings.Top.HasValue)
+        {
+            var left = _settings.Left.Value;
+            var top = _settings.Top.Value;
+            var vLeft = SystemParameters.VirtualScreenLeft;
+            var vTop = SystemParameters.VirtualScreenTop;
+            var vRight = vLeft + SystemParameters.VirtualScreenWidth;
+            var vBottom = vTop + SystemParameters.VirtualScreenHeight;
+            if (left >= vLeft - 100 && left < vRight - 100 && top >= vTop - 20 && top < vBottom - 80)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = left;
+                Top = top;
+            }
+        }
+
+        if (_settings.IsMaximized)
+            WindowState = WindowState.Maximized;
+
+        SetActiveTab(_wantSwipeMode ? "swipe" : "grid");
+    }
+
+    private void SaveWindowSettings()
+    {
+        _settings.IsMaximized = WindowState == WindowState.Maximized;
+        if (WindowState == WindowState.Normal)
+        {
+            _settings.Width = Width;
+            _settings.Height = Height;
+            _settings.Left = Left;
+            _settings.Top = Top;
+        }
+        else if (RestoreBounds.Width >= MinWidth && RestoreBounds.Height >= MinHeight)
+        {
+            _settings.Width = RestoreBounds.Width;
+            _settings.Height = RestoreBounds.Height;
+            _settings.Left = RestoreBounds.Left;
+            _settings.Top = RestoreBounds.Top;
+        }
+        _settings.LastSwipeMode = _wantSwipeMode;
+        _settings.Save();
+    }
+
+    public async void BringToFrontAndWake()
+    {
+        if (WindowState == WindowState.Minimized)
+            WindowState = _settings.IsMaximized ? WindowState.Maximized : WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+        if (_ecoState != EcoState.Active)
+            await WakeToActiveAsync();
+    }
+
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         EnableDarkTitleBar();
@@ -149,6 +223,9 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
+        SaveWindowSettings();
+        _downloadCts?.Cancel();
+        _downloadCts?.Dispose();
         _ramTimer.Stop();
         _softEcoTimer.Stop();
         _deepSleepTimer.Stop();
@@ -185,8 +262,11 @@ public partial class MainWindow : Window
         if (_isDownloading || Web.CoreWebView2 == null) return;
         _softEcoTimer.Stop();
         _softEcoTimer.Start();
-        _deepSleepTimer.Stop();
-        _deepSleepTimer.Start();
+        if (_settings.AutoPauseOnBlur)
+        {
+            _deepSleepTimer.Stop();
+            _deepSleepTimer.Start();
+        }
     }
 
     private async void Window_StateChanged(object sender, EventArgs e)
@@ -211,23 +291,30 @@ public partial class MainWindow : Window
         if (core == null || _ecoState != EcoState.Active) return;
         _ecoState = EcoState.SoftBackground;
 
-        try
+        if (_settings.AutoPauseOnBlur)
         {
-            // Remember whether video was playing, then pause to drop video-decoder CPU to 0%
-            var res = await core.ExecuteScriptAsync("""
-                (() => {
-                  const active = Array.from(document.querySelectorAll('video')).find(v => !v.paused && v.readyState >= 2);
-                  if (active) {
-                    active.dataset.dyResume = '1';
-                    active.pause();
-                    return 'paused';
-                  }
-                  return 'idle';
-                })();
-                """);
-            _wasPlayingBeforeSleep = res.Contains("paused");
+            try
+            {
+                // Remember whether video was playing, then pause to drop video-decoder CPU to 0%
+                var res = await core.ExecuteScriptAsync("""
+                    (() => {
+                      const active = Array.from(document.querySelectorAll('video')).find(v => !v.paused && v.readyState >= 2);
+                      if (active) {
+                        active.dataset.dyResume = '1';
+                        active.pause();
+                        return 'paused';
+                      }
+                      return 'idle';
+                    })();
+                    """);
+                _wasPlayingBeforeSleep = res.Contains("paused");
+            }
+            catch { }
         }
-        catch { }
+        else
+        {
+            _wasPlayingBeforeSleep = false;
+        }
 
         // Native Windows Efficiency Mode (EcoQoS) + Chromium low-cache hint (NO working-set eviction yet = 0ms wake!)
         core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
@@ -692,7 +779,7 @@ public partial class MainWindow : Window
             };
             core.WebResourceResponseReceived += OnMediaResponse;
 
-            core.Navigate(SwipeUrl);
+            core.Navigate(_wantSwipeMode ? SwipeUrl : GridUrl);
             _ramTimer.Start();
             _avatarTimer.Start();
             UpdateEcoBadge();
@@ -776,6 +863,65 @@ public partial class MainWindow : Window
         }
         catch { }
         core.Navigate($"https://www.douyin.com/search/{Uri.EscapeDataString(kw)}?type=general");
+    }
+
+    private void AvatarWrap_Click(object sender, MouseButtonEventArgs e)
+    {
+        var menu = new ContextMenu();
+
+        var miFollow = new MenuItem { Header = "我的关注" };
+        miFollow.Click += async (_, _) =>
+        {
+            if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+            _wantSwipeMode = false;
+            SetActiveTab("other");
+            Web.CoreWebView2?.Navigate("https://www.douyin.com/follow");
+        };
+
+        var miProfile = new MenuItem { Header = "我的主页" };
+        miProfile.Click += async (_, _) =>
+        {
+            if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+            _wantSwipeMode = false;
+            SetActiveTab("other");
+            Web.CoreWebView2?.Navigate("https://www.douyin.com/user/self");
+        };
+
+        var miSwitch = new MenuItem { Header = "登录 / 切换账号" };
+        miSwitch.Click += (s, args) => BtnLogin_Click(s, args);
+
+        var miAutoPause = new MenuItem
+        {
+            Header = "失焦自动暂停（双屏用户可关闭）",
+            IsCheckable = true,
+            IsChecked = _settings.AutoPauseOnBlur
+        };
+        miAutoPause.Click += (_, _) =>
+        {
+            _settings.AutoPauseOnBlur = miAutoPause.IsChecked;
+            _settings.Save();
+        };
+
+        var miSleep = new MenuItem { Header = "立即深度休眠" };
+        miSleep.Click += async (_, _) =>
+        {
+            if (Web.CoreWebView2 != null && !_isDownloading)
+                await EnterDeepSleepAsync();
+        };
+
+        var miFolder = new MenuItem { Header = "打开下载目录" };
+        miFolder.Click += (s, args) => BtnOpenFolder_Click(s, args);
+
+        menu.Items.Add(miFollow);
+        menu.Items.Add(miProfile);
+        menu.Items.Add(miSwitch);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(miAutoPause);
+        menu.Items.Add(miSleep);
+        menu.Items.Add(miFolder);
+
+        menu.PlacementTarget = AvatarWrap;
+        menu.IsOpen = true;
     }
 
     private async void BtnLogin_Click(object sender, RoutedEventArgs e)
@@ -943,23 +1089,42 @@ public partial class MainWindow : Window
 
             var pageUrl = Web.CoreWebView2?.Source ?? "";
             var title = CleanTitle(_currentTitle);
+            var key = BuildMediaKey(uri);
             lock (_captureLock)
             {
-                var existing = _captured.FirstOrDefault(v => string.Equals(v.Url, uri, StringComparison.OrdinalIgnoreCase));
+                var existing = _captured.FirstOrDefault(v => string.Equals(v.Key, key, StringComparison.OrdinalIgnoreCase));
                 if (existing != null)
                 {
                     if (len > existing.ContentLength) existing.ContentLength = len;
                     existing.CapturedAt = DateTime.Now;
                     return;
                 }
-                _captured.Insert(0, new CapturedVideo { Url = uri, ContentLength = len, PageUrl = pageUrl, Title = title });
+                _captured.Insert(0, new CapturedVideo { Key = key, Url = uri, ContentLength = len, PageUrl = pageUrl, Title = title });
                 if (_captured.Count > 30) _captured.RemoveRange(30, _captured.Count - 30);
             }
         }
         catch { }
     }
 
-    private async void BtnDownload_Click(object sender, RoutedEventArgs e) => await DownloadCurrentVideoAsync();
+    private async void BtnDownload_Click(object sender, RoutedEventArgs e)
+    {
+        // Click while downloading cancels cleanly
+        if (_isDownloading)
+        {
+            _downloadCts?.Cancel();
+            return;
+        }
+        // Click right after completion reveals the downloaded file in Explorer
+        if (!string.IsNullOrEmpty(_lastSavedFilePath) && File.Exists(_lastSavedFilePath))
+        {
+            var reveal = _lastSavedFilePath;
+            _lastSavedFilePath = null;
+            TxtDownloadLabel.Text = "下载";
+            Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = false, ArgumentList = { "/select,", reveal } });
+            return;
+        }
+        await DownloadCurrentVideoAsync();
+    }
 
     private void BtnStreams_Click(object sender, RoutedEventArgs e)
     {
@@ -1054,8 +1219,13 @@ public partial class MainWindow : Window
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
         _isDownloading = true;
-        BtnDownload.IsEnabled = false;
-        FlashDownload("0%", false);
+        _lastSavedFilePath = null;
+        _downloadCts?.Dispose();
+        _downloadCts = new CancellationTokenSource();
+        var ct = _downloadCts.Token;
+
+        BtnDownload.ToolTip = "点击取消当前下载";
+        FlashDownload("0% ✕", false);
 
         try
         {
@@ -1071,28 +1241,35 @@ public partial class MainWindow : Window
                     req.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}")));
             }
 
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
             var total = resp.Content.Headers.ContentLength ?? -1;
 
-            await using var src = await resp.Content.ReadAsStreamAsync();
+            await using var src = await resp.Content.ReadAsStreamAsync(ct);
             await using var dst = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
             var buf = new byte[81920];
             long rec = 0;
             var tick = Environment.TickCount64;
             int n;
-            while ((n = await src.ReadAsync(buf)) > 0)
+            while ((n = await src.ReadAsync(buf, ct)) > 0)
             {
-                await dst.WriteAsync(buf.AsMemory(0, n));
+                await dst.WriteAsync(buf.AsMemory(0, n), ct);
                 rec += n;
                 var now = Environment.TickCount64;
                 if (now - tick >= 150)
                 {
                     tick = now;
-                    TxtDownloadLabel.Text = total > 0 ? $"{(int)Math.Clamp(rec * 100 / total, 0, 100)}%" : $"{rec / 1_048_576.0:F1}MB";
+                    TxtDownloadLabel.Text = total > 0 ? $"{(int)Math.Clamp(rec * 100 / total, 0, 100)}% ✕" : $"{rec / 1_048_576.0:F1}MB ✕";
                 }
             }
-            FlashDownload("✓ 已保存", true);
+            _lastSavedFilePath = path;
+            BtnDownload.ToolTip = "点击定位刚下载的视频文件";
+            FlashDownload("✓ 打开", true);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            FlashDownload("已取消", true);
         }
         catch
         {
@@ -1102,9 +1279,15 @@ public partial class MainWindow : Window
         finally
         {
             _isDownloading = false;
-            BtnDownload.IsEnabled = true;
+            if (string.IsNullOrEmpty(_lastSavedFilePath))
+                BtnDownload.ToolTip = "下载当前播放视频 (Ctrl+D)";
         }
     }
+
+    private static string BuildMediaKey(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u)
+            ? $"{u.Host}{u.AbsolutePath}"
+            : url;
 
     private void FlashDownload(string text, bool autoReset)
     {

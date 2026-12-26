@@ -495,6 +495,8 @@ public partial class MainWindow : Window
                   window.__dyLiteGo = (mode) => {
                     try {
                       if (mode === 'grid') {
+                        window.__dyLiteWantSwipe = false;
+                        document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
                         const closeBtn = document.querySelector('[data-e2e="feed-close-icon"], .xgplayer-close, div[class*="closeIcon"], button[aria-label="关闭"]');
                         if (closeBtn && location.search.includes('modal_id=')) { closeBtn.click(); return 'closed_modal'; }
                         if (location.pathname.includes('/jingxuan') && !location.search.includes('modal_id=')) return 'already_grid';
@@ -503,15 +505,29 @@ public partial class MainWindow : Window
                         return 'fallback';
                       }
                       if (mode === 'swipe') {
-                        if (location.search.includes('modal_id=') || location.pathname.includes('/video/')) return 'already_swipe';
-                        const vids = document.querySelectorAll('video');
-                        for (const v of vids) {
-                          const r = v.getBoundingClientRect();
-                          if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.3) return 'already_swipe';
+                        window.__dyLiteWantSwipe = true;
+                        const hasVerticalPlayer = () => {
+                          if (location.search.includes('modal_id=') || location.pathname.includes('/video/')) return true;
+                          const vids = document.querySelectorAll('video');
+                          for (const v of vids) {
+                            const r = v.getBoundingClientRect();
+                            if (r.height > window.innerHeight * 0.5 && r.width > window.innerWidth * 0.25) return true;
+                          }
+                          return false;
+                        };
+                        if (hasVerticalPlayer()) {
+                          document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
+                          return 'already_swipe';
                         }
-                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, a[href*="recommend"]'));
+                        // Hide grid flash while instantaneously switching into vertical swipe feed
+                        document.documentElement && document.documentElement.classList.add('dy-lite-switching-swipe');
+
+                        // 1. Always try clicking native hidden "推荐" sidebar link (even if URL already says recommend=1!)
+                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, [data-e2e="douyin-navigation"] a, a[href*="recommend"], #douyin-navigation div[role="link"]'));
                         const rec = navLinks.find(a => (a.textContent || '').trim() === '推荐');
-                        if (rec && !location.search.includes('recommend=1')) { rec.click(); return 'spa_recommend'; }
+                        if (rec) { rec.click(); return 'spa_recommend'; }
+
+                        // 2. Fallback: click first real visible video card in the grid to enter full-screen swipe player
                         const cards = Array.from(document.querySelectorAll('a[href*="/video/"], [data-e2e="scroll-list"] li, li[class*="card"]'));
                         const first = cards.find(el => {
                           if (el.dataset.dyCut === '1') return false;
@@ -519,7 +535,42 @@ public partial class MainWindow : Window
                           return r.width > 120 && r.height > 80 && r.top >= -50;
                         });
                         if (first) { first.click(); return 'opened_card'; }
-                        return 'fallback';
+
+                        // 3. Structural fallback for hashed CSS-module grid cards (contains img + duration MM:SS)
+                        const imgs = Array.from(document.querySelectorAll('img'));
+                        for (const img of imgs) {
+                          const r = img.getBoundingClientRect();
+                          if (r.width > 180 && r.height > 100 && r.top > 0 && r.top < window.innerHeight) {
+                            const card = img.closest('a, li, div');
+                            if (card && card.dataset.dyCut !== '1') {
+                              card.click();
+                              return 'opened_img_card';
+                            }
+                          }
+                        }
+                        return 'pending';
+                      }
+                    } catch (e) {}
+                    return 'fallback';
+                  };
+
+                  window.__dyLiteRefreshFeed = (mode) => {
+                    try {
+                      if (mode === 'swipe') {
+                        window.__dyLiteWantSwipe = true;
+                        // Fast SPA refresh: click hidden 推荐 tab (avoids slow full browser reload!)
+                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, [data-e2e="douyin-navigation"] a, a[href*="recommend"]'));
+                        const rec = navLinks.find(a => (a.textContent || '').trim() === '推荐');
+                        if (rec) {
+                          // If already in modal player, close & re-enter or click recommend directly
+                          const closeBtn = document.querySelector('[data-e2e="feed-close-icon"], .xgplayer-close, div[class*="closeIcon"]');
+                          if (closeBtn && location.search.includes('modal_id=')) { closeBtn.click(); }
+                          rec.click();
+                          return 'spa_refresh';
+                        }
+                      } else {
+                        const jx = document.querySelector('#douyin-navigation a[href*="/jingxuan"], a[href*="/jingxuan"]');
+                        if (jx) { jx.click(); return 'spa_refresh'; }
                       }
                     } catch (e) {}
                     return 'fallback';
@@ -597,6 +648,10 @@ public partial class MainWindow : Window
                         *, *::before, *::after {
                           backdrop-filter: none !important;
                           -webkit-backdrop-filter: none !important;
+                        }
+                        /* Hide ugly grid flash while auto-switching into vertical swipe feed */
+                        html.dy-lite-switching-swipe body {
+                          opacity: 0 !important;
                         }
                         video { will-change: auto !important; }
                       `;
@@ -733,6 +788,22 @@ public partial class MainWindow : Window
                     try { new MutationObserver(scheduleClean).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
                   };
                   boot();
+                  // Fast startup loop: jump to vertical swipe player the exact millisecond DOM is ready (no 500ms+ NavigationCompleted wait!)
+                  const fastSwipeEnter = (tries) => {
+                    if (!window.__dyLiteWantSwipe) {
+                      document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
+                      return;
+                    }
+                    const res = window.__dyLiteGo('swipe');
+                    if (res === 'already_swipe' || res === 'spa_recommend' || res === 'opened_card' || res === 'opened_img_card') {
+                      setTimeout(() => document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe'), 220);
+                      return;
+                    }
+                    if (tries < 35) setTimeout(() => fastSwipeEnter(tries + 1), 90);
+                    else document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
+                  };
+                  window.__dyLiteFastSwipe = () => fastSwipeEnter(0);
+
                   document.addEventListener('DOMContentLoaded', () => { injectCSS(); scheduleClean(); }, { once: true });
                   window.addEventListener('load', () => { injectCSS(); hideJunkOnce(); }, { once: true });
                 })();
@@ -750,8 +821,12 @@ public partial class MainWindow : Window
                 try { await core.ExecuteScriptAsync("window.__dyLiteClean && window.__dyLiteClean()"); } catch { }
                 if (_wantSwipeMode)
                 {
-                    await Task.Delay(500);
-                    try { await core.ExecuteScriptAsync("window.__dyLiteGo && window.__dyLiteGo('swipe')"); } catch { }
+                    // Immediately trigger fast internal retry loop (no artificial 500ms sleep!)
+                    try { await core.ExecuteScriptAsync("window.__dyLiteFastSwipe && window.__dyLiteFastSwipe()"); } catch { }
+                }
+                else
+                {
+                    try { await core.ExecuteScriptAsync("window.__dyLiteWantSwipe = false; document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');"); } catch { }
                 }
                 await RefreshUserAvatarAsync();
             };
@@ -807,19 +882,40 @@ public partial class MainWindow : Window
     private async void BtnGrid_Click(object sender, RoutedEventArgs e) => await SwitchModeAsync(false);
     private async void BtnSwipe_Click(object sender, RoutedEventArgs e) => await SwitchModeAsync(true);
 
+    private async Task RefreshActiveFeedAsync()
+    {
+        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+        var mode = _wantSwipeMode ? "swipe" : "grid";
+        try
+        {
+            var res = JsonSerializer.Deserialize<string>(
+                await core.ExecuteScriptAsync($"window.__dyLiteRefreshFeed ? window.__dyLiteRefreshFeed('{mode}') : 'fallback'"));
+            if (res == "spa_refresh")
+            {
+                if (_wantSwipeMode)
+                    await core.ExecuteScriptAsync("window.__dyLiteFastSwipe && window.__dyLiteFastSwipe()");
+                return;
+            }
+        }
+        catch { }
+        core.Navigate(_wantSwipeMode ? SwipeUrl : GridUrl);
+    }
+
     private async Task SwitchModeAsync(bool swipe)
     {
         if (_ecoState != EcoState.Active) await WakeToActiveAsync();
         var core = Web.CoreWebView2;
 
-        // Clicking the already-active red pill refreshes that feed immediately
+        // Clicking the already-active red pill refreshes instantly via SPA route (falls back to Navigate)
         var alreadyOnThisTab = swipe
             ? SwipeTabWrap.Background == (Brush)FindResource("Accent")
             : GridTabWrap.Background == (Brush)FindResource("Accent");
 
         if (alreadyOnThisTab && core != null)
         {
-            core.Navigate(swipe ? SwipeUrl : GridUrl);
+            await RefreshActiveFeedAsync();
             return;
         }
 
@@ -830,23 +926,14 @@ public partial class MainWindow : Window
         {
             var res = JsonSerializer.Deserialize<string>(
                 await core.ExecuteScriptAsync($"window.__dyLiteGo ? window.__dyLiteGo('{(swipe ? "swipe" : "grid")}') : 'miss'"));
-            if (res is null or "miss" or "fallback")
+            if (res is null or "miss" or "fallback" or "pending")
                 core.Navigate(swipe ? SwipeUrl : GridUrl);
         }
         catch { core.Navigate(swipe ? SwipeUrl : GridUrl); }
     }
 
-    private async void BtnRefreshActive_Click(object sender, RoutedEventArgs e)
-    {
-        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
-        var core = Web.CoreWebView2;
-        if (core == null) return;
-        // Refresh the currently active feed directly (选看 grid or 滑动 recommend feed)
-        if (_wantSwipeMode)
-            core.Navigate(SwipeUrl);
-        else
-            core.Navigate(GridUrl);
-    }
+    private async void BtnRefreshActive_Click(object sender, RoutedEventArgs e) =>
+        await RefreshActiveFeedAsync();
 
     private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
         ShowSearchHistoryPopup();

@@ -643,7 +643,7 @@ public partial class MainWindow : Window
                       s.id = CSS_ID;
                       s.textContent = `
                         :root { --header-height: 0px !important; --navigation-width: 0px !important; }
-                        html, body {
+                        html, body, #root, #douyin-right-container, main {
                           background: #000 !important;
                           margin: 0 !important;
                           padding: 0 !important;
@@ -672,6 +672,15 @@ public partial class MainWindow : Window
                           max-width: 100vw !important;
                           height: 100vh !important;
                           box-sizing: border-box !important;
+                        }
+                        /* Remove rounded corners & bottom margin/padding strip around vertical swipe player */
+                        #slidelist, [data-e2e="feed-active-video"], .slider-video,
+                        div[class*="playerContainer"], div[class*="video-player-container"],
+                        div[class*="short-video-player"], div[class*="page-recommend-container"],
+                        div[class*="slide-list"], .xgplayer, .xgplayer-video {
+                          border-radius: 0 !important;
+                          margin-bottom: 0 !important;
+                          padding-bottom: 0 !important;
                         }
                         /* Ensure captions & controls never clip at bottom edge */
                         [data-e2e="video-info-wrap"], .video-info-detail {
@@ -820,6 +829,20 @@ public partial class MainWindow : Window
                               el.style.setProperty('display', 'none', 'important');
                               el.dataset.dyCut = '1';
                             }
+                          }
+                        }
+                      });
+
+                      // 6. Flush rounded corners & bottom gap on active vertical swipe player ancestors (leave grid cards untouched!)
+                      document.querySelectorAll('video').forEach(v => {
+                        const r = v.getBoundingClientRect();
+                        if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.35) {
+                          let el = v.parentElement;
+                          for (let i = 0; i < 6 && el && el !== document.body; i++) {
+                            el.style.setProperty('border-radius', '0px', 'important');
+                            el.style.setProperty('margin-bottom', '0px', 'important');
+                            el.style.setProperty('padding-bottom', '0px', 'important');
+                            el = el.parentElement;
                           }
                         }
                       });

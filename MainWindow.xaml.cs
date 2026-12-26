@@ -670,12 +670,22 @@ public partial class MainWindow : Window
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
                         if (!txt || txt.length > 24) continue;
-                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === '问问AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
                           const box = el.closest('[class*="item"], button, a') || el;
                           if (box.offsetHeight < 90 && box.offsetWidth < 180) {
                             box.style.setProperty('display', 'none', 'important');
                             box.dataset.dyCut = '1';
                           }
+                        } else if (txt.includes('为你找到以下结果') || txt.includes('问问AI智能总结内容')) {
+                          let row = el;
+                          for (let k = 0; k < 4; k++) {
+                            const p = row.parentElement;
+                            if (!p || p.tagName === 'BODY' || p.tagName === 'MAIN' || p.id === 'douyin-right-container') break;
+                            if (p.offsetHeight <= 110 && (p.textContent || '').trim().length < 80) row = p;
+                            else break;
+                          }
+                          row.style.setProperty('display', 'none', 'important');
+                          row.dataset.dyCut = '1';
                         } else if (txt === '广告' || txt === '直播中' || /^点击登录领|^下载即领|^立即下载客户端|^立即体验游戏/.test(txt)) {
                           let card = el.closest('li, [data-e2e="scroll-list"] > div, [class*="card-item"], [class*="video-card"], [class*="FeedCard"]');
                           if (!card) {

@@ -72,6 +72,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _softEcoTimer;
     private readonly DispatcherTimer _deepSleepTimer;
     private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _avatarTimer;
 
     private EcoState _ecoState = EcoState.Active;
     private bool _wantSwipeMode = true;
@@ -79,6 +80,7 @@ public partial class MainWindow : Window
     private bool _isSuspended;
     private bool _wasPlayingBeforeSleep;
     private string _currentTitle = "";
+    private string _lastAvatarUrl = "";
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -128,7 +130,14 @@ public partial class MainWindow : Window
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            if (!_isDownloading) BtnDownload.Content = "⬇ 下载";
+            if (!_isDownloading) TxtDownloadLabel.Text = "下载";
+        };
+
+        _avatarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _avatarTimer.Tick += async (_, _) =>
+        {
+            if (_ecoState == EcoState.Active)
+                await RefreshUserAvatarAsync();
         };
     }
 
@@ -144,6 +153,7 @@ public partial class MainWindow : Window
         _softEcoTimer.Stop();
         _deepSleepTimer.Stop();
         _toastTimer.Stop();
+        _avatarTimer.Stop();
         _http.Dispose();
     }
 
@@ -300,7 +310,7 @@ public partial class MainWindow : Window
         UpdateEcoBadge();
     }
 
-    private async void BtnSleepNow_Click(object sender, RoutedEventArgs e)
+    private async void EcoPill_Click(object sender, MouseButtonEventArgs e)
     {
         if (Web.CoreWebView2 == null || _isDownloading) return;
         await EnterDeepSleepAsync();
@@ -312,16 +322,22 @@ public partial class MainWindow : Window
         switch (_ecoState)
         {
             case EcoState.Active:
-                TxtEcoBadge.Text = $"● {mb:F0}MB";
-                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(140, 210, 165));
+                TxtEcoBadge.Text = $"{mb:F0}MB";
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(140, 224, 172));
+                EcoDot.Fill = new SolidColorBrush(Color.FromRgb(124, 224, 160));
+                EcoPill.Background = new SolidColorBrush(Color.FromRgb(24, 38, 32));
                 break;
             case EcoState.SoftBackground:
-                TxtEcoBadge.Text = $"◐ 节能 {mb:F0}MB";
+                TxtEcoBadge.Text = $"节能 {mb:F0}MB";
                 TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(245, 200, 100));
+                EcoDot.Fill = new SolidColorBrush(Color.FromRgb(245, 200, 100));
+                EcoPill.Background = new SolidColorBrush(Color.FromRgb(46, 40, 24));
                 break;
             case EcoState.DeepSleep:
-                TxtEcoBadge.Text = _isSuspended ? $"☾ 冻结 {mb:F0}MB" : $"☾ 休眠 {mb:F0}MB";
-                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(130, 185, 255));
+                TxtEcoBadge.Text = _isSuspended ? $"冻结 {mb:F0}MB" : $"休眠 {mb:F0}MB";
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(135, 190, 255));
+                EcoDot.Fill = new SolidColorBrush(Color.FromRgb(135, 190, 255));
+                EcoPill.Background = new SolidColorBrush(Color.FromRgb(24, 36, 51));
                 break;
         }
     }
@@ -640,6 +656,7 @@ public partial class MainWindow : Window
                     await Task.Delay(500);
                     try { await core.ExecuteScriptAsync("window.__dyLiteGo && window.__dyLiteGo('swipe')"); } catch { }
                 }
+                await RefreshUserAvatarAsync();
             };
             core.SourceChanged += (_, _) => SyncActiveTab(core.Source);
             core.DocumentTitleChanged += (_, _) =>
@@ -661,7 +678,7 @@ public partial class MainWindow : Window
                 var target = MakeUniquePath(Path.Combine(_downloadDir, SanitizeFileName(fn)));
                 e.ResultFilePath = target;
                 e.Handled = true;
-                FlashDownload("⬇ 下载中", false);
+                FlashDownload("下载中", false);
                 e.DownloadOperation.StateChanged += (op, _) =>
                 {
                     if (op is CoreWebView2DownloadOperation d)
@@ -677,6 +694,7 @@ public partial class MainWindow : Window
 
             core.Navigate(SwipeUrl);
             _ramTimer.Start();
+            _avatarTimer.Start();
             UpdateEcoBadge();
         }
         catch (Exception ex)
@@ -709,8 +727,30 @@ public partial class MainWindow : Window
         catch { core.Navigate(swipe ? SwipeUrl : GridUrl); }
     }
 
-    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) =>
-        TxtPlaceholder.Visibility = string.IsNullOrEmpty(TxtSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+    private async void BtnRefreshActive_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+        // Refresh the currently active feed directly (选看 grid or 滑动 recommend feed)
+        if (_wantSwipeMode)
+            core.Navigate(SwipeUrl);
+        else
+            core.Navigate(GridUrl);
+    }
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var hasText = !string.IsNullOrEmpty(TxtSearch.Text);
+        TxtPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        BtnClearSearch.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BtnClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        TxtSearch.Text = "";
+        TxtSearch.Focus();
+    }
 
     private async void TxtSearch_KeyDown(object sender, KeyEventArgs e)
     {
@@ -768,9 +808,91 @@ public partial class MainWindow : Window
     private void SetActiveTab(string tab)
     {
         var accent = (Brush)FindResource("Accent");
-        var idle = new SolidColorBrush(Color.FromRgb(36, 39, 56));
-        BtnGrid.Background = tab == "grid" ? accent : idle;
-        BtnSwipe.Background = tab == "swipe" ? accent : idle;
+        var muted = (Brush)FindResource("TextMuted");
+        var isGrid = tab == "grid";
+        var isSwipe = tab == "swipe";
+
+        GridTabWrap.Background = isGrid ? accent : Brushes.Transparent;
+        BtnGrid.Foreground = isGrid ? Brushes.White : muted;
+        BtnGrid.FontWeight = isGrid ? FontWeights.SemiBold : FontWeights.Medium;
+        BtnRefreshGrid.Visibility = isGrid ? Visibility.Visible : Visibility.Collapsed;
+
+        SwipeTabWrap.Background = isSwipe ? accent : Brushes.Transparent;
+        BtnSwipe.Foreground = isSwipe ? Brushes.White : muted;
+        BtnSwipe.FontWeight = isSwipe ? FontWeights.SemiBold : FontWeights.Medium;
+        BtnRefreshSwipe.Visibility = isSwipe ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RefreshUserAvatarAsync()
+    {
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+
+        // Detect signed-in user avatar & nickname inside Douyin's hidden header (never grabs cookies or secrets)
+        const string avatarJs = """
+            (() => {
+              try {
+                const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"]');
+                const scope = header || document;
+                const imgs = Array.from(scope.querySelectorAll('img'));
+                const avatar = imgs.find(img => {
+                  const src = img.currentSrc || img.src || '';
+                  if (!src.startsWith('http')) return false;
+                  if (/aweme\/100x100|aweme\/200x200|avatar|user-avatar/i.test(src)) return true;
+                  const alt = (img.alt || '').toLowerCase();
+                  return (alt.includes('头像') || alt.includes('avatar')) && src.includes('douyinpic');
+                });
+                if (avatar) {
+                  return JSON.stringify({ loggedIn: true, url: avatar.currentSrc || avatar.src || '' });
+                }
+                // Check if login button is still visible in header -> definitely signed out
+                const btns = Array.from(scope.querySelectorAll('button, a'));
+                const hasLoginBtn = btns.some(b => ['登录', '立即登录'].includes((b.textContent || '').trim()));
+                return JSON.stringify({ loggedIn: false, hasLoginBtn, url: '' });
+              } catch (e) {
+                return JSON.stringify({ loggedIn: false, url: '' });
+              }
+            })();
+            """;
+        try
+        {
+            var raw = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(avatarJs));
+            if (string.IsNullOrEmpty(raw)) return;
+            using var doc = JsonDocument.Parse(raw);
+            var loggedIn = doc.RootElement.GetProperty("loggedIn").GetBoolean();
+            var url = doc.RootElement.GetProperty("url").GetString() ?? "";
+
+            if (loggedIn && !string.IsNullOrEmpty(url))
+            {
+                if (string.Equals(url, _lastAvatarUrl, StringComparison.Ordinal)) return;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
+
+                using var resp = await _http.GetAsync(uri);
+                if (!resp.IsSuccessStatusCode) return;
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                if (bytes.Length < 100 || bytes.Length > 2_000_000) return;
+
+                var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bmp.DecodePixelWidth = 64;
+                bmp.StreamSource = new MemoryStream(bytes);
+                bmp.EndInit();
+                bmp.Freeze();
+
+                _lastAvatarUrl = url;
+                AvatarBrush.ImageSource = bmp;
+                AvatarWrap.Visibility = Visibility.Visible;
+                BtnLogin.Visibility = Visibility.Collapsed;
+            }
+            else if (!loggedIn && doc.RootElement.TryGetProperty("hasLoginBtn", out var hl) && hl.GetBoolean())
+            {
+                _lastAvatarUrl = "";
+                AvatarWrap.Visibility = Visibility.Collapsed;
+                BtnLogin.Visibility = Visibility.Visible;
+            }
+        }
+        catch { }
     }
 
     private void SyncActiveTab(string? url)
@@ -933,7 +1055,7 @@ public partial class MainWindow : Window
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
         _isDownloading = true;
         BtnDownload.IsEnabled = false;
-        FlashDownload("⬇ 0%", false);
+        FlashDownload("0%", false);
 
         try
         {
@@ -967,7 +1089,7 @@ public partial class MainWindow : Window
                 if (now - tick >= 150)
                 {
                     tick = now;
-                    BtnDownload.Content = total > 0 ? $"⬇ {(int)Math.Clamp(rec * 100 / total, 0, 100)}%" : $"⬇ {rec / 1_048_576.0:F1}MB";
+                    TxtDownloadLabel.Text = total > 0 ? $"{(int)Math.Clamp(rec * 100 / total, 0, 100)}%" : $"{rec / 1_048_576.0:F1}MB";
                 }
             }
             FlashDownload("✓ 已保存", true);
@@ -986,7 +1108,7 @@ public partial class MainWindow : Window
 
     private void FlashDownload(string text, bool autoReset)
     {
-        BtnDownload.Content = text;
+        TxtDownloadLabel.Text = text;
         if (autoReset) { _toastTimer.Stop(); _toastTimer.Start(); }
     }
 

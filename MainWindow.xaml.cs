@@ -79,6 +79,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _downloadCts;
     private string? _lastSavedFilePath;
     private EcoState _ecoState = EcoState.Active;
+    private int _ecoGeneration;
     private bool _wantSwipeMode = true;
     private bool _isDownloading;
     private bool _isSuspended;
@@ -289,14 +290,14 @@ public partial class MainWindow : Window
     private async Task EnterSoftBackgroundAsync()
     {
         var core = Web.CoreWebView2;
-        if (core == null || _ecoState != EcoState.Active) return;
+        if (core == null || _ecoState != EcoState.Active || IsActive) return;
+        var gen = ++_ecoGeneration;
         _ecoState = EcoState.SoftBackground;
 
         if (_settings.AutoPauseOnBlur)
         {
             try
             {
-                // Remember whether video was playing, then pause to drop video-decoder CPU to 0%
                 var res = await core.ExecuteScriptAsync("""
                     (() => {
                       const active = Array.from(document.querySelectorAll('video')).find(v => !v.paused && v.readyState >= 2);
@@ -308,6 +309,7 @@ public partial class MainWindow : Window
                       return 'idle';
                     })();
                     """);
+                if (gen != _ecoGeneration || IsActive) return;
                 _wasPlayingBeforeSleep = res.Contains("paused");
             }
             catch { }
@@ -317,7 +319,7 @@ public partial class MainWindow : Window
             _wasPlayingBeforeSleep = false;
         }
 
-        // Native Windows Efficiency Mode (EcoQoS) + Chromium low-cache hint (NO working-set eviction yet = 0ms wake!)
+        if (gen != _ecoGeneration || IsActive) return;
         core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
         EcoController.SetEfficiencyMode(true, core);
         UpdateEcoBadge();
@@ -328,30 +330,69 @@ public partial class MainWindow : Window
         var core = Web.CoreWebView2;
         if (core == null || _ecoState == EcoState.DeepSleep) return;
 
-        if (_ecoState == EcoState.Active)
-            await EnterSoftBackgroundAsync();
+        // If user clicked the eco pill manually while active, allow sleep even while IsActive;
+        // otherwise never sleep if the window just regained focus!
+        var manualSleep = IsActive && WindowState != WindowState.Minimized;
 
+        if (_ecoState == EcoState.Active)
+        {
+            _ecoState = EcoState.SoftBackground;
+            if (_settings.AutoPauseOnBlur || manualSleep)
+            {
+                try
+                {
+                    var res = await core.ExecuteScriptAsync("""
+                        (() => {
+                          const active = Array.from(document.querySelectorAll('video')).find(v => !v.paused && v.readyState >= 2);
+                          if (active) { active.dataset.dyResume = '1'; active.pause(); return 'paused'; }
+                          return 'idle';
+                        })();
+                        """);
+                    _wasPlayingBeforeSleep = res.Contains("paused");
+                }
+                catch { }
+            }
+        }
+
+        if (!manualSleep && IsActive && WindowState != WindowState.Minimized) return;
+
+        var gen = ++_ecoGeneration;
         _ecoState = EcoState.DeepSleep;
 
-        // WebView2 requires the control to be hidden before TrySuspendAsync() will actually freeze the renderer!
+        // WebView2 requires Hidden before TrySuspendAsync() will freeze the renderer
         Web.Visibility = Visibility.Hidden;
-        try
-        {
-            await core.ExecuteScriptAsync("document.querySelectorAll('video').forEach(v => v.pause());");
-        }
-        catch { }
+        try { await core.ExecuteScriptAsync("document.querySelectorAll('video').forEach(v => v.pause());"); } catch { }
 
         await Task.Delay(80);
+        // Abort immediately if the user switched back while we were preparing to sleep!
+        if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
+        {
+            Web.Visibility = Visibility.Visible;
+            return;
+        }
+
         try
         {
             _isSuspended = await core.TrySuspendAsync();
-            if (!_isSuspended)
+            if (!_isSuspended && gen == _ecoGeneration && (manualSleep || !IsActive || WindowState == WindowState.Minimized))
             {
                 await Task.Delay(120);
+                if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
+                {
+                    Web.Visibility = Visibility.Visible;
+                    return;
+                }
                 _isSuspended = await core.TrySuspendAsync();
             }
         }
         catch { }
+
+        if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
+        {
+            if (_isSuspended) { try { core.Resume(); } catch { } _isSuspended = false; }
+            Web.Visibility = Visibility.Visible;
+            return;
+        }
 
         EcoController.SetEfficiencyMode(true, core);
         EcoController.TrimWorkingSetTree(core);
@@ -363,37 +404,31 @@ public partial class MainWindow : Window
         var core = Web.CoreWebView2;
         if (core == null) return;
 
+        // Cancel any in-flight EnterSoftBackgroundAsync / EnterDeepSleepAsync immediately!
+        ++_ecoGeneration;
         _ecoState = EcoState.Active;
 
-        // 1. Lift Windows EcoQoS FIRST so the resume gets 100% full CPU priority immediately
+        // 1. Lift Windows EcoQoS FIRST for 100% full CPU priority
         EcoController.SetEfficiencyMode(false, core);
 
-        // 2. Restore visibility and resume Chromium renderer with zero page reload
-        if (_isSuspended)
-        {
-            try { core.Resume(); } catch { }
-            _isSuspended = false;
-        }
+        // 2. Always resume Chromium renderer and guarantee WebView2 is visible (prevents black screen!)
+        try { core.Resume(); } catch { }
+        _isSuspended = false;
         Web.Visibility = Visibility.Visible;
 
-        // 3. Switch Chromium back to Normal cache budget for silky 60fps scrolling & switching
+        // 3. Switch Chromium back to Normal cache budget
         core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
 
-        // 4. Resume exact video frame seamlessly if it was playing when user switched away
-        if (_wasPlayingBeforeSleep)
+        // 4. Resume video frame seamlessly & make sure body opacity is never stuck at 0
+        try
         {
+            var resumeJs = _wasPlayingBeforeSleep
+                ? "document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe'); const v = document.querySelector('video[data-dy-resume=\"1\"]'); if (v) { delete v.dataset.dyResume; v.play().catch(() => {}); }"
+                : "document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');";
             _wasPlayingBeforeSleep = false;
-            try
-            {
-                await core.ExecuteScriptAsync("""
-                    (() => {
-                      const v = document.querySelector('video[data-dy-resume="1"]');
-                      if (v) { delete v.dataset.dyResume; v.play().catch(() => {}); }
-                    })();
-                    """);
-            }
-            catch { }
+            await core.ExecuteScriptAsync($"(() => {{ {resumeJs} }})();");
         }
+        catch { }
 
         UpdateEcoBadge();
     }
@@ -660,10 +695,7 @@ public partial class MainWindow : Window
                           backdrop-filter: none !important;
                           -webkit-backdrop-filter: none !important;
                         }
-                        /* Hide ugly grid flash while auto-switching into vertical swipe feed */
-                        html.dy-lite-switching-swipe body {
-                          opacity: 0 !important;
-                        }
+                        /* Removed body opacity blackout so SPA navigation can never leave a permanent black screen */
                         video { will-change: auto !important; }
                       `;
                       root.appendChild(s);
@@ -935,7 +967,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshActiveFeedAsync()
     {
-        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        if (_ecoState != EcoState.Active || Web.Visibility != Visibility.Visible) await WakeToActiveAsync();
         var core = Web.CoreWebView2;
         if (core == null) return;
         var mode = _wantSwipeMode ? "swipe" : "grid";

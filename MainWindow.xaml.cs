@@ -438,6 +438,7 @@ public partial class MainWindow : Window
         try
         {
             var args = string.Join(" ",
+                "--autoplay-policy=no-user-gesture-required",
                 "--renderer-process-limit=1",
                 "--disk-cache-size=67108864",
                 "--media-cache-size=33554432",
@@ -820,6 +821,21 @@ public partial class MainWindow : Window
                     try { new MutationObserver(scheduleClean).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
                   };
                   boot();
+                  // Allow unmuted playback on first video if Douyin fell back to muted due to prior autoplay block
+                  let autoUnmuted = false;
+                  const tryAutoUnmute = () => {
+                    if (autoUnmuted) return;
+                    const v = document.querySelector('video');
+                    if (v) {
+                      autoUnmuted = true;
+                      if (v.muted || v.volume === 0) {
+                        v.muted = false;
+                        if (v.volume === 0) v.volume = 0.7;
+                      }
+                    }
+                  };
+                  setTimeout(tryAutoUnmute, 600);
+                  setTimeout(tryAutoUnmute, 1800);
                   // Fast startup loop: jump to vertical swipe player the exact millisecond DOM is ready (no 500ms+ NavigationCompleted wait!)
                   const fastSwipeEnter = (tries) => {
                     if (!window.__dyLiteWantSwipe) {

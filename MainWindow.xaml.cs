@@ -673,14 +673,17 @@ public partial class MainWindow : Window
                           height: 100vh !important;
                           box-sizing: border-box !important;
                         }
-                        /* Remove rounded corners & bottom margin/padding strip around vertical swipe player */
+                        /* Remove rounded corners & ALL edge padding/margin around vertical swipe player */
                         #slidelist, [data-e2e="feed-active-video"], .slider-video,
                         div[class*="playerContainer"], div[class*="video-player-container"],
                         div[class*="short-video-player"], div[class*="page-recommend-container"],
-                        div[class*="slide-list"], .xgplayer, .xgplayer-video {
+                        div[class*="slide-list"], .xgplayer, .xgplayer-video,
+                        [data-e2e="feed-video"] {
                           border-radius: 0 !important;
-                          margin-bottom: 0 !important;
-                          padding-bottom: 0 !important;
+                          border: none !important;
+                          margin: 0 !important;
+                          padding: 0 !important;
+                          top: 0 !important;
                         }
                         /* Ensure captions & controls never clip at bottom edge */
                         [data-e2e="video-info-wrap"], .video-info-detail {
@@ -833,15 +836,18 @@ public partial class MainWindow : Window
                         }
                       });
 
-                      // 6. Flush rounded corners & bottom gap on active vertical swipe player ancestors (leave grid cards untouched!)
+                      // 6. Flush rounded corners & ALL 4 edge gaps along the active vertical <video> ancestor chain (sibling captions/grid stay untouched!)
                       document.querySelectorAll('video').forEach(v => {
                         const r = v.getBoundingClientRect();
                         if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.35) {
+                          v.style.setProperty('border-radius', '0px', 'important');
                           let el = v.parentElement;
-                          for (let i = 0; i < 6 && el && el !== document.body; i++) {
+                          for (let i = 0; i < 10 && el && el !== document.documentElement; i++) {
                             el.style.setProperty('border-radius', '0px', 'important');
-                            el.style.setProperty('margin-bottom', '0px', 'important');
-                            el.style.setProperty('padding-bottom', '0px', 'important');
+                            el.style.setProperty('margin', '0px', 'important');
+                            el.style.setProperty('padding', '0px', 'important');
+                            el.style.setProperty('border', 'none', 'important');
+                            el.style.setProperty('max-width', '100vw', 'important');
                             el = el.parentElement;
                           }
                         }

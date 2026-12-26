@@ -1,39 +1,84 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
-using Microsoft.Win32;
+using Microsoft.Web.WebView2.Core;
 
 namespace DouyinLite;
 
+internal sealed class CapturedVideo
+{
+    public required string Url { get; init; }
+    public long ContentLength { get; set; }
+    public string PageUrl { get; set; } = "";
+    public string Title { get; set; } = "";
+    public DateTime CapturedAt { get; set; } = DateTime.Now;
+
+    public string SizeLabel => ContentLength switch
+    {
+        >= 1_048_576 => $"{ContentLength / 1_048_576.0:F1} MB",
+        >= 1_024 => $"{ContentLength / 1_024.0:F0} KB",
+        _ => "未知大小"
+    };
+
+    public string MenuLabel
+    {
+        get
+        {
+            var t = string.IsNullOrWhiteSpace(Title) ? "抖音视频" : Title;
+            if (t.Length > 26) t = t[..26] + "...";
+            return $"[{CapturedAt:HH:mm:ss}] {t} ({SizeLabel})";
+        }
+    }
+}
+
 public partial class MainWindow : Window
 {
-    private const string OfficialDouyinUrl = "https://www.douyin.com/";
+    private const string GridUrl = "https://www.douyin.com/jingxuan";
+    private const string SwipeUrl = "https://www.douyin.com/?recommend=1";
+    private const string OriginUrl = "https://www.douyin.com/";
 
-    private readonly MediaService _media = new();
-    private readonly ObservableCollection<VideoItem> _filteredItems = [];
-    private List<VideoItem> _allItems = [];
+    private static readonly string[] BlockedHosts =
+    [
+        "mon.zijieapi.com",
+        "mcs.zijieapi.com",
+        "log.snssdk.com",
+        "log-lq.snssdk.com",
+        "toblog.ctobsnssdk.com",
+        "i-lq.snssdk.com",
+        "analytics.snssdk.com",
+        "ad.toutiao.com",
+        "click.oceanengine.com"
+    ];
+
+    private enum EcoState { Active, SoftBackground, DeepSleep }
+
+    private readonly string _profileDir;
+    private readonly string _downloadDir;
+    private readonly HttpClient _http;
+    private readonly List<CapturedVideo> _captured = [];
+    private readonly object _captureLock = new();
 
     private readonly DispatcherTimer _ramTimer;
-    private readonly DispatcherTimer _positionTimer;
+    private readonly DispatcherTimer _softEcoTimer;
+    private readonly DispatcherTimer _deepSleepTimer;
     private readonly DispatcherTimer _toastTimer;
-    private readonly CancellationTokenSource _cts = new();
 
-    private int _currentIndex = -1;
-    private bool _isPlaying;
-    private bool _isDraggingSeek;
-    private bool _isSwipeMode = true;
-    private bool _isFullscreen;
+    private EcoState _ecoState = EcoState.Active;
+    private bool _wantSwipeMode = true;
     private bool _isDownloading;
-    private string? _cookiesFilePath;
-    private WindowStyle _prevStyle;
-    private WindowState _prevState;
-    private long _lastWheelTick;
+    private bool _isSuspended;
+    private bool _wasPlayingBeforeSleep;
+    private string _currentTitle = "";
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -41,13 +86,43 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        GridItems.ItemsSource = _filteredItems;
 
-        _ramTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _ramTimer.Tick += (_, _) => UpdateRamReadout();
+        _profileDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DouyinLite", "Profile");
+        _downloadDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads", "DouyinLite");
+        Directory.CreateDirectory(_profileDir);
+        Directory.CreateDirectory(_downloadDir);
 
-        _positionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _positionTimer.Tick += (_, _) => UpdatePlaybackPosition();
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = true,
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) };
+
+        _ramTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _ramTimer.Tick += (_, _) => UpdateEcoBadge();
+
+        // Stage 1: Enter soft EcoQoS background 2s after losing focus (keeps DOM warm for 0ms resume!)
+        _softEcoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _softEcoTimer.Tick += async (_, _) =>
+        {
+            _softEcoTimer.Stop();
+            if (!IsActive && !_isDownloading)
+                await EnterSoftBackgroundAsync();
+        };
+
+        // Stage 2: Enter deep sleep (TrySuspend + working-set trim) after 45s unfocused
+        _deepSleepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
+        _deepSleepTimer.Tick += async (_, _) =>
+        {
+            _deepSleepTimer.Stop();
+            if (!IsActive && !_isDownloading)
+                await EnterDeepSleepAsync();
+        };
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
         _toastTimer.Tick += (_, _) =>
@@ -57,25 +132,19 @@ public partial class MainWindow : Window
         };
     }
 
-    private void Window_Loaded(object sender, RoutedEventArgs e)
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         EnableDarkTitleBar();
-        UpdateEnvStatus();
-        ReloadLibrary();
-        UpdateRamReadout();
-        _ramTimer.Start();
-        _positionTimer.Start();
-        Player.Volume = VolumeSlider.Value;
+        await InitWebViewAsync();
     }
 
     private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
         _ramTimer.Stop();
-        _positionTimer.Stop();
+        _softEcoTimer.Stop();
+        _deepSleepTimer.Stop();
         _toastTimer.Stop();
-        _cts.Cancel();
-        Player.Close();
-        _media.Dispose();
+        _http.Dispose();
     }
 
     private void EnableDarkTitleBar()
@@ -89,577 +158,872 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private void UpdateEnvStatus()
+    // =========================================================================
+    // Smart Two-Stage Eco Lifecycle: Extreme low background + instant wake!
+    // =========================================================================
+
+    private async void Window_Activated(object sender, EventArgs e)
     {
-        var ff = _media.FfmpegPath != null ? "✓ ffmpeg（缩略图已启用）" : "○ 未检测到 ffmpeg（可选，用于生成缩略图）";
-        var yt = _media.YtDlpPath != null ? "✓ yt-dlp（支持解析分享链接）" : "○ 未检测到 yt-dlp（可选：winget install yt-dlp.yt-dlp）";
-        TxtEnvStatus.Text = $"{ff}\n{yt}";
+        _softEcoTimer.Stop();
+        _deepSleepTimer.Stop();
+        if (_ecoState != EcoState.Active)
+            await WakeToActiveAsync();
     }
 
-    private void ReloadLibrary(string? selectFilePath = null)
+    private void Window_Deactivated(object sender, EventArgs e)
     {
-        _allItems = _media.ScanLibrary();
-        ApplyFilter(selectFilePath);
-        _ = LoadMetadataBackgroundAsync(_allItems);
+        if (_isDownloading || Web.CoreWebView2 == null) return;
+        _softEcoTimer.Stop();
+        _softEcoTimer.Start();
+        _deepSleepTimer.Stop();
+        _deepSleepTimer.Start();
     }
 
-    private async Task LoadMetadataBackgroundAsync(List<VideoItem> items)
+    private async void Window_StateChanged(object sender, EventArgs e)
     {
-        foreach (var item in items.ToList())
+        if (Web.CoreWebView2 == null) return;
+        if (WindowState == WindowState.Minimized)
         {
-            if (_cts.IsCancellationRequested) break;
+            _softEcoTimer.Stop();
+            _deepSleepTimer.Stop();
+            if (!_isDownloading)
+                await EnterDeepSleepAsync();
+        }
+        else if (IsActive && _ecoState != EcoState.Active)
+        {
+            await WakeToActiveAsync();
+        }
+    }
+
+    private async Task EnterSoftBackgroundAsync()
+    {
+        var core = Web.CoreWebView2;
+        if (core == null || _ecoState != EcoState.Active) return;
+        _ecoState = EcoState.SoftBackground;
+
+        try
+        {
+            // Remember whether video was playing, then pause to drop video-decoder CPU to 0%
+            var res = await core.ExecuteScriptAsync("""
+                (() => {
+                  const active = Array.from(document.querySelectorAll('video')).find(v => !v.paused && v.readyState >= 2);
+                  if (active) {
+                    active.dataset.dyResume = '1';
+                    active.pause();
+                    return 'paused';
+                  }
+                  return 'idle';
+                })();
+                """);
+            _wasPlayingBeforeSleep = res.Contains("paused");
+        }
+        catch { }
+
+        // Native Windows Efficiency Mode (EcoQoS) + Chromium low-cache hint (NO working-set eviction yet = 0ms wake!)
+        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+        EcoController.SetEfficiencyMode(true, core);
+        UpdateEcoBadge();
+    }
+
+    private async Task EnterDeepSleepAsync()
+    {
+        var core = Web.CoreWebView2;
+        if (core == null || _ecoState == EcoState.DeepSleep) return;
+
+        if (_ecoState == EcoState.Active)
+            await EnterSoftBackgroundAsync();
+
+        _ecoState = EcoState.DeepSleep;
+
+        // WebView2 requires the control to be hidden before TrySuspendAsync() will actually freeze the renderer!
+        Web.Visibility = Visibility.Hidden;
+        try
+        {
+            await core.ExecuteScriptAsync("document.querySelectorAll('video').forEach(v => v.pause());");
+        }
+        catch { }
+
+        await Task.Delay(80);
+        try
+        {
+            _isSuspended = await core.TrySuspendAsync();
+            if (!_isSuspended)
+            {
+                await Task.Delay(120);
+                _isSuspended = await core.TrySuspendAsync();
+            }
+        }
+        catch { }
+
+        EcoController.SetEfficiencyMode(true, core);
+        EcoController.TrimWorkingSetTree(core);
+        UpdateEcoBadge();
+    }
+
+    private async Task WakeToActiveAsync()
+    {
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+
+        _ecoState = EcoState.Active;
+
+        // 1. Lift Windows EcoQoS FIRST so the resume gets 100% full CPU priority immediately
+        EcoController.SetEfficiencyMode(false, core);
+
+        // 2. Restore visibility and resume Chromium renderer with zero page reload
+        if (_isSuspended)
+        {
+            try { core.Resume(); } catch { }
+            _isSuspended = false;
+        }
+        Web.Visibility = Visibility.Visible;
+
+        // 3. Switch Chromium back to Normal cache budget for silky 60fps scrolling & switching
+        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+
+        // 4. Resume exact video frame seamlessly if it was playing when user switched away
+        if (_wasPlayingBeforeSleep)
+        {
+            _wasPlayingBeforeSleep = false;
             try
             {
-                await _media.PopulateMetadataAsync(item, _cts.Token);
+                await core.ExecuteScriptAsync("""
+                    (() => {
+                      const v = document.querySelector('video[data-dy-resume="1"]');
+                      if (v) { delete v.dataset.dyResume; v.play().catch(() => {}); }
+                    })();
+                    """);
             }
             catch { }
         }
+
+        UpdateEcoBadge();
     }
 
-    private void ApplyFilter(string? selectFilePath = null)
+    private async void BtnSleepNow_Click(object sender, RoutedEventArgs e)
     {
-        var raw = TxtInput.Text.Trim();
-        var isUrl = MediaService.TryExtractHttpUrl(raw, out _);
-        var query = isUrl ? "" : raw;
-
-        var matched = string.IsNullOrEmpty(query)
-            ? _allItems
-            : _allItems.Where(i =>
-                i.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                i.FileName.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
-
-        _filteredItems.Clear();
-        foreach (var item in matched)
-            _filteredItems.Add(item);
-
-        UpdateViewVisibility();
-
-        if (_filteredItems.Count == 0)
-        {
-            StopPlayer();
-            _currentIndex = -1;
-            return;
-        }
-
-        if (!string.IsNullOrEmpty(selectFilePath))
-        {
-            var idx = _filteredItems.ToList().FindIndex(i =>
-                string.Equals(i.FilePath, selectFilePath, StringComparison.OrdinalIgnoreCase));
-            if (idx >= 0)
-            {
-                PlayAtIndex(idx);
-                return;
-            }
-        }
-
-        if (_isSwipeMode && _currentIndex < 0)
-            PlayAtIndex(0);
+        if (Web.CoreWebView2 == null || _isDownloading) return;
+        await EnterDeepSleepAsync();
     }
 
-    private void UpdateViewVisibility()
+    private void UpdateEcoBadge()
     {
-        if (_filteredItems.Count == 0)
+        var (mb, _) = EcoController.GetTotalWorkingSet(Web.CoreWebView2);
+        switch (_ecoState)
         {
-            EmptyState.Visibility = Visibility.Visible;
-            GridView.Visibility = Visibility.Collapsed;
-            SwipeView.Visibility = Visibility.Collapsed;
-            return;
+            case EcoState.Active:
+                TxtEcoBadge.Text = $"● {mb:F0}MB";
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(140, 210, 165));
+                break;
+            case EcoState.SoftBackground:
+                TxtEcoBadge.Text = $"◐ 节能 {mb:F0}MB";
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(245, 200, 100));
+                break;
+            case EcoState.DeepSleep:
+                TxtEcoBadge.Text = _isSuspended ? $"☾ 冻结 {mb:F0}MB" : $"☾ 休眠 {mb:F0}MB";
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(130, 185, 255));
+                break;
         }
-
-        EmptyState.Visibility = Visibility.Collapsed;
-        GridView.Visibility = _isSwipeMode ? Visibility.Collapsed : Visibility.Visible;
-        SwipeView.Visibility = _isSwipeMode ? Visibility.Visible : Visibility.Collapsed;
-
-        var accent = (System.Windows.Media.Brush)FindResource("Accent");
-        var idle = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(36, 39, 56));
-        BtnSwipe.Background = _isSwipeMode ? accent : idle;
-        BtnGrid.Background = _isSwipeMode ? idle : accent;
     }
 
-    private void PlayAtIndex(int index)
-    {
-        if (_filteredItems.Count == 0) return;
-        index = ((index % _filteredItems.Count) + _filteredItems.Count) % _filteredItems.Count;
-        _currentIndex = index;
+    // =========================================================================
+    // WebView2 initialization & null-safe MutationObserver cleaner
+    // =========================================================================
 
-        var item = _filteredItems[index];
-        TxtVideoTitle.Text = item.Title;
-        TxtIndex.Text = $"{index + 1} / {_filteredItems.Count}";
-        Title = $"{item.Title} — DouyinLite";
-
-        Player.Source = new Uri(item.FilePath, UriKind.Absolute);
-        Player.Play();
-        _isPlaying = true;
-        BtnPlayPause.Content = "⏸";
-    }
-
-    private void StopPlayer()
+    private async Task InitWebViewAsync()
     {
         try
         {
-            Player.Stop();
-            Player.Source = null;
-        }
-        catch { }
-        _isPlaying = false;
-        TxtVideoTitle.Text = "";
-        TxtIndex.Text = "";
-        TxtTime.Text = "00:00 / 00:00";
-        Title = "DouyinLite";
-    }
+            var args = string.Join(" ",
+                "--renderer-process-limit=1",
+                "--disk-cache-size=67108864",
+                "--media-cache-size=33554432",
+                "--disable-crash-reporter",
+                "--disable-extensions",
+                "--disable-sync",
+                "--disable-component-update",
+                "--disable-background-networking",
+                "--disable-default-apps",
+                "--disable-breakpad",
+                "--disable-features=Translate,msSmartScreenProtection,MediaRouter,CalculateNativeWinOcclusion,AudioServiceOutOfProcess,OptimizationHints,AutofillServerCommunication,HeavyAdIntervention",
+                "--js-flags=--max-old-space-size=256"
+            );
 
-    private void SwitchMode(bool swipe)
-    {
-        _isSwipeMode = swipe;
-        UpdateViewVisibility();
-        if (!swipe)
-        {
-            Player.Pause();
-            _isPlaying = false;
-            BtnPlayPause.Content = "▶";
-        }
-        else if (_filteredItems.Count > 0)
-        {
-            if (_currentIndex < 0)
-                PlayAtIndex(0);
-            else
+            var options = new CoreWebView2EnvironmentOptions(args);
+            var env = await CoreWebView2Environment.CreateAsync(null, _profileDir, options);
+            await Web.EnsureCoreWebView2Async(env);
+
+            var core = Web.CoreWebView2;
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsBuiltInErrorPageEnabled = true;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+            core.Settings.IsGeneralAutofillEnabled = true;
+            core.Settings.IsPasswordAutosaveEnabled = true;
+
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (_, e) =>
             {
-                Player.Play();
-                _isPlaying = true;
-                BtnPlayPause.Content = "⏸";
-            }
-        }
-    }
+                try
+                {
+                    if (Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var u))
+                    {
+                        var host = u.Host;
+                        foreach (var blocked in BlockedHosts)
+                        {
+                            if (host.Equals(blocked, StringComparison.OrdinalIgnoreCase) ||
+                                host.EndsWith("." + blocked, StringComparison.OrdinalIgnoreCase))
+                            {
+                                e.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
+                                return;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            };
 
-    private void TogglePlayPause()
-    {
-        if (_filteredItems.Count == 0 || _currentIndex < 0) return;
-        if (_isPlaying)
-        {
-            Player.Pause();
-            _isPlaying = false;
-            BtnPlayPause.Content = "▶";
-        }
-        else
-        {
-            Player.Play();
-            _isPlaying = true;
-            BtnPlayPause.Content = "⏸";
-        }
-    }
+            const string appScript = """
+                (() => {
+                  const CAT_KW = ['公开课', '游戏', '影视', '音乐', '二次元', '知识', '体育', '美食', '汽车', '小剧场', '生活vlog', '旅行', '三农', '动物'];
+                  const CSS_ID = '__dy_lite_css__';
 
-    private void ToggleFullscreen()
-    {
-        if (!_isFullscreen)
-        {
-            _prevStyle = WindowStyle;
-            _prevState = WindowState;
-            WindowStyle = WindowStyle.None;
-            WindowState = WindowState.Maximized;
-            _isFullscreen = true;
-        }
-        else
-        {
-            WindowStyle = _prevStyle;
-            WindowState = _prevState;
-            _isFullscreen = false;
-        }
-    }
+                  window.__dyLiteGo = (mode) => {
+                    try {
+                      if (mode === 'grid') {
+                        const closeBtn = document.querySelector('[data-e2e="feed-close-icon"], .xgplayer-close, div[class*="closeIcon"], button[aria-label="关闭"]');
+                        if (closeBtn && location.search.includes('modal_id=')) { closeBtn.click(); return 'closed_modal'; }
+                        if (location.pathname.includes('/jingxuan') && !location.search.includes('modal_id=')) return 'already_grid';
+                        const jx = document.querySelector('#douyin-navigation a[href*="/jingxuan"], a[href*="/jingxuan"]');
+                        if (jx) { jx.click(); return 'spa_grid'; }
+                        return 'fallback';
+                      }
+                      if (mode === 'swipe') {
+                        if (location.search.includes('modal_id=') || location.pathname.includes('/video/')) return 'already_swipe';
+                        const vids = document.querySelectorAll('video');
+                        for (const v of vids) {
+                          const r = v.getBoundingClientRect();
+                          if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.3) return 'already_swipe';
+                        }
+                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, a[href*="recommend"]'));
+                        const rec = navLinks.find(a => (a.textContent || '').trim() === '推荐');
+                        if (rec && !location.search.includes('recommend=1')) { rec.click(); return 'spa_recommend'; }
+                        const cards = Array.from(document.querySelectorAll('a[href*="/video/"], [data-e2e="scroll-list"] li, li[class*="card"]'));
+                        const first = cards.find(el => {
+                          if (el.dataset.dyCut === '1') return false;
+                          const r = el.getBoundingClientRect();
+                          return r.width > 120 && r.height > 80 && r.top >= -50;
+                        });
+                        if (first) { first.click(); return 'opened_card'; }
+                        return 'fallback';
+                      }
+                    } catch (e) {}
+                    return 'fallback';
+                  };
 
-    private void UpdateRamReadout()
-    {
-        try
-        {
-            var wsMb = Process.GetCurrentProcess().WorkingSet64 / 1_048_576.0;
-            TxtRam.Text = $"{wsMb:F0} MB";
-        }
-        catch { }
-    }
+                  window.__dyLiteSearch = (kw) => {
+                    try {
+                      const input = document.querySelector('input[data-e2e="searchbar-input"], #douyin-header input[type="text"], #douyin-header input');
+                      const btn = document.querySelector('button[data-e2e="searchbar-button"], #douyin-header button[type="button"]');
+                      if (input && btn) {
+                        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                        setter.call(input, kw);
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
+                        btn.click();
+                        return 'ok';
+                      }
+                    } catch (e) {}
+                    return 'miss';
+                  };
 
-    private void UpdatePlaybackPosition()
-    {
-        if (_isDraggingSeek || !_isSwipeMode || Player.Source == null || !Player.NaturalDuration.HasTimeSpan)
-            return;
+                  const injectCSS = () => {
+                    try {
+                      if (document.getElementById(CSS_ID)) return true;
+                      const root = document.head || document.documentElement;
+                      if (!root) return false;
+                      const s = document.createElement('style');
+                      s.id = CSS_ID;
+                      s.textContent = `
+                        :root { --header-height: 0px !important; --navigation-width: 0px !important; }
+                        html, body {
+                          background: #000 !important;
+                          margin: 0 !important;
+                          padding: 0 !important;
+                          overflow-x: hidden !important;
+                        }
+                        #douyin-navigation, [data-e2e="douyin-navigation"], #douyin-sidebar,
+                        #douyin-header, [data-e2e="douyin-header"], header#douyin-header,
+                        .dy-lite-offscreen {
+                          position: fixed !important;
+                          top: -9999px !important;
+                          left: -9999px !important;
+                          width: 0 !important;
+                          height: 0 !important;
+                          min-width: 0 !important;
+                          max-height: 0 !important;
+                          overflow: hidden !important;
+                          opacity: 0 !important;
+                          pointer-events: none !important;
+                        }
+                        #douyin-right-container, #root > div > div > main, main {
+                          margin: 0 !important;
+                          padding: 0 !important;
+                          width: 100vw !important;
+                          max-width: 100vw !important;
+                          height: 100vh !important;
+                          box-sizing: border-box !important;
+                        }
+                        /* Ensure captions & controls never clip at bottom edge */
+                        [data-e2e="video-info-wrap"], .video-info-detail {
+                          padding-bottom: 14px !important;
+                        }
+                        /* Hide clutter: danmaku, AI, 听抖音, messages badge, 点击推荐, footers, ads, promo balls */
+                        footer, [data-e2e="bottom-bar"], [data-e2e="download-app"],
+                        [data-e2e="danmaku"], [data-e2e="ai-entry"], [data-e2e="im-entry"],
+                        .danmaku-container, .xgplayer-danmu,
+                        [class*="DownloadGuide"], [class*="download-guide"], [class*="client-guide"],
+                        [class*="floating-panel"], [class*="floating-ball"], [class*="bottom-tip"],
+                        [class*="semi-notification"], [class*="related-search-card"], [class*="side-tool"],
+                        [class*="listen-douyin"], [class*="ai-search"],
+                        a[href*="live.douyin.com"], a[href*="oceanengine.com"],
+                        a[href*="ad.toutiao.com"], a[href*="game.douyin.com"] {
+                          display: none !important;
+                        }
+                        *, *::before, *::after {
+                          backdrop-filter: none !important;
+                          -webkit-backdrop-filter: none !important;
+                        }
+                        video { will-change: auto !important; }
+                      `;
+                      root.appendChild(s);
+                      return true;
+                    } catch (e) { return false; }
+                  };
 
-        var dur = Player.NaturalDuration.TimeSpan;
-        var pos = Player.Position;
-        SeekSlider.Maximum = Math.Max(dur.TotalSeconds, 0.1);
-        SeekSlider.Value = Math.Clamp(pos.TotalSeconds, 0, SeekSlider.Maximum);
-        TxtTime.Text = $"{FormatTime(pos)} / {FormatTime(dur)}";
-    }
+                  const hideJunkOnce = () => {
+                    try {
+                      if (!document.body) return;
+                      injectCSS();
 
-    private static string FormatTime(TimeSpan ts) =>
-        ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"mm\:ss");
+                      // 1. Auto-close right-hand drawer (评论 | AI | TA的作品 | 相关推荐) on narrow viewports so video never gets squished
+                      if (window.innerWidth < 1050) {
+                        const drawerTabs = document.querySelectorAll('div, span');
+                        for (const el of drawerTabs) {
+                          if (el.offsetWidth > 0 && el.offsetWidth < 460 && el.textContent && el.textContent.includes('TA的作品') && el.textContent.includes('相关推荐')) {
+                            const closeBtn = el.closest('div[id], aside, section')?.querySelector('button[aria-label="关闭"], [class*="close"], svg');
+                            if (closeBtn && closeBtn.parentElement && closeBtn.parentElement.tagName === 'BUTTON') {
+                              closeBtn.parentElement.click();
+                              break;
+                            }
+                          }
+                        }
+                      }
 
-    private void FlashDownloadButton(string text, bool autoReset)
-    {
-        BtnDownload.Content = text;
-        if (autoReset)
-        {
-            _toastTimer.Stop();
-            _toastTimer.Start();
-        }
-    }
+                      // 2. Sidebar & Header text fallbacks
+                      const blocks = document.querySelectorAll('nav, aside, header, div');
+                      for (const el of blocks) {
+                        if (el.dataset.dyCut === '1' || el.classList.contains('dy-lite-offscreen')) continue;
+                        const w = el.offsetWidth, h = el.offsetHeight;
+                        if (w >= 48 && w <= 220 && h > 300) {
+                          const t = el.textContent || '';
+                          if (t.length < 180 && t.includes('精选') && t.includes('推荐') && t.includes('朋友') && t.includes('直播')) {
+                            el.classList.add('dy-lite-offscreen'); el.dataset.dyCut = '1'; continue;
+                          }
+                        }
+                        if (h >= 36 && h <= 96 && w > 400) {
+                          const t = el.textContent || '';
+                          if (t.length < 180 && t.includes('充钻石') && t.includes('客户端') && t.includes('壁纸') && t.includes('投稿')) {
+                            el.classList.add('dy-lite-offscreen'); el.dataset.dyCut = '1'; continue;
+                          }
+                        }
+                        // Horizontal category strip
+                        if (h > 0 && h <= 110) {
+                          const t = el.textContent || '';
+                          if (t.length >= 15 && t.length <= 260) {
+                            let hits = 0;
+                            for (let i = 0; i < CAT_KW.length; i++) {
+                              if (t.indexOf(CAT_KW[i]) !== -1 && ++hits >= 4) break;
+                            }
+                            if (hits >= 4) {
+                              let target = el;
+                              for (let k = 0; k < 2; k++) {
+                                const p = target.parentElement;
+                                if (!p || p.id === 'douyin-right-container' || p.tagName === 'MAIN' || p.tagName === 'BODY') break;
+                                if (p.offsetHeight <= 115 && (p.textContent || '').trim().length <= t.trim().length + 12) target = p;
+                                else break;
+                              }
+                              target.style.setProperty('display', 'none', 'important');
+                              target.dataset.dyCut = '1';
+                            }
+                          }
+                        }
+                      }
 
-    // ---- UI Events ----
+                      // 3. Remove small junk controls: 听抖音 / 点击推荐 / 消息(99+) / AI tab / ad & promo cards
+                      const items = document.querySelectorAll('button, span, a, div');
+                      for (const el of items) {
+                        if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
+                        const txt = (el.textContent || '').trim();
+                        if (!txt || txt.length > 24) continue;
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
+                          const box = el.closest('[class*="item"], button, a') || el;
+                          if (box.offsetHeight < 90 && box.offsetWidth < 180) {
+                            box.style.setProperty('display', 'none', 'important');
+                            box.dataset.dyCut = '1';
+                          }
+                        } else if (txt === '广告' || txt === '直播中' || /^点击登录领|^下载即领|^立即下载客户端|^立即体验游戏/.test(txt)) {
+                          let card = el.closest('li, [data-e2e="scroll-list"] > div, [class*="card-item"], [class*="video-card"], [class*="FeedCard"]');
+                          if (!card) {
+                            let cur = el.parentElement;
+                            while (cur && cur.tagName !== 'BODY' && cur.offsetWidth > 0 && cur.offsetWidth < 560 && cur.offsetHeight < 560) {
+                              card = cur; cur = cur.parentElement;
+                            }
+                          }
+                          if (card && card.tagName !== 'BODY' && card.tagName !== 'MAIN' && card.offsetWidth < 700 && card.offsetHeight < 700) {
+                            card.style.setProperty('display', 'none', 'important');
+                            card.dataset.dyCut = '1';
+                          }
+                        }
+                      }
 
-    private void BtnGrid_Click(object sender, RoutedEventArgs e) => SwitchMode(swipe: false);
-    private void BtnSwipe_Click(object sender, RoutedEventArgs e) => SwitchMode(swipe: true);
-    private void BtnPrev_Click(object sender, RoutedEventArgs e) => PlayAtIndex(_currentIndex - 1);
-    private void BtnNext_Click(object sender, RoutedEventArgs e) => PlayAtIndex(_currentIndex + 1);
-    private void BtnPlayPause_Click(object sender, RoutedEventArgs e) => TogglePlayPause();
-    private void BtnFullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
-    private void Player_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => TogglePlayPause();
+                      // 4. Hide non-login promo dialogs (keep login modal 100% untouched)
+                      document.querySelectorAll('[role="dialog"], [class*="modal"]').forEach(m => {
+                        if (m.dataset.dyCut === '1') return;
+                        const txt = (m.textContent || '').slice(0, 140);
+                        if (/登录|扫码|验证码|手机号/.test(txt)) return;
+                        if (/下载抖音客户端|桌面端|壁纸|立即体验|打开客户端|青年模式/.test(txt)) {
+                          m.style.setProperty('display', 'none', 'important');
+                          m.dataset.dyCut = '1';
+                        }
+                      });
+                    } catch (e) {}
+                  };
 
-    private void BtnMute_Click(object sender, RoutedEventArgs e)
-    {
-        Player.IsMuted = !Player.IsMuted;
-        BtnMute.Content = Player.IsMuted ? "🔇" : "🔊";
-    }
+                  window.__dyLiteClean = hideJunkOnce;
 
-    private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (Player == null) return;
-        Player.Volume = e.NewValue;
-        Player.IsMuted = e.NewValue <= 0.001;
-        if (BtnMute != null)
-            BtnMute.Content = Player.IsMuted ? "🔇" : "🔊";
-    }
+                  let rafPending = false;
+                  const scheduleClean = () => {
+                    if (rafPending) return;
+                    rafPending = true;
+                    requestAnimationFrame(() => { rafPending = false; hideJunkOnce(); });
+                  };
 
-    private void SeekSlider_DragStart(object sender, MouseButtonEventArgs e) => _isDraggingSeek = true;
+                  let started = false;
+                  const boot = () => {
+                    if (started) return;
+                    if (!document.documentElement) { setTimeout(boot, 10); return; }
+                    started = true;
+                    injectCSS();
+                    scheduleClean();
+                    try { new MutationObserver(scheduleClean).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
+                  };
+                  boot();
+                  document.addEventListener('DOMContentLoaded', () => { injectCSS(); scheduleClean(); }, { once: true });
+                  window.addEventListener('load', () => { injectCSS(); hideJunkOnce(); }, { once: true });
+                })();
+                """;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(appScript);
 
-    private void SeekSlider_DragEnd(object sender, MouseButtonEventArgs e)
-    {
-        _isDraggingSeek = false;
-        if (Player.NaturalDuration.HasTimeSpan)
-            Player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
-    }
-
-    private void SeekSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_isDraggingSeek && Player.NaturalDuration.HasTimeSpan)
-        {
-            TxtTime.Text = $"{FormatTime(TimeSpan.FromSeconds(e.NewValue))} / {FormatTime(Player.NaturalDuration.TimeSpan)}";
-        }
-    }
-
-    private void SwipeView_MouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (_filteredItems.Count <= 1) return;
-        var now = Environment.TickCount64;
-        if (now - _lastWheelTick < 220) return;
-        _lastWheelTick = now;
-        PlayAtIndex(e.Delta < 0 ? _currentIndex + 1 : _currentIndex - 1);
-    }
-
-    private void SwipeView_MouseMove(object sender, MouseEventArgs e)
-    {
-        // Keep controls visible while interacting
-        PlayerOverlay.Opacity = 1.0;
-    }
-
-    private void Player_MediaOpened(object sender, RoutedEventArgs e)
-    {
-        if (Player.NaturalDuration.HasTimeSpan)
-            SeekSlider.Maximum = Math.Max(Player.NaturalDuration.TimeSpan.TotalSeconds, 0.1);
-    }
-
-    private void Player_MediaEnded(object sender, RoutedEventArgs e)
-    {
-        // Seamless loop or advance cleanly
-        if (_filteredItems.Count > 1)
-            PlayAtIndex(_currentIndex + 1);
-        else
-        {
-            Player.Position = TimeSpan.Zero;
-            Player.Play();
-        }
-    }
-
-    private void Player_MediaFailed(object? sender, ExceptionRoutedEventArgs e)
-    {
-        MessageBox.Show(
-            $"无法解码当前视频（Windows Media Foundation 不支持该编码）。\n\n{e.ErrorException.Message}",
-            "DouyinLite",
-            MessageBoxButton.OK,
-            MessageBoxImage.Warning);
-    }
-
-    private void TxtInput_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        var hasText = !string.IsNullOrEmpty(TxtInput.Text);
-        TxtPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
-        BtnClearInput.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
-        ApplyFilter();
-    }
-
-    private async void TxtInput_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        if (MediaService.TryExtractHttpUrl(TxtInput.Text, out _))
-        {
-            e.Handled = true;
-            await StartDownloadFromInputAsync();
-        }
-    }
-
-    private void BtnClearInput_Click(object sender, RoutedEventArgs e)
-    {
-        TxtInput.Text = "";
-        TxtInput.Focus();
-    }
-
-    private async void BtnDownload_Click(object sender, RoutedEventArgs e) => await StartDownloadFromInputAsync();
-
-    private async Task StartDownloadFromInputAsync()
-    {
-        if (_isDownloading) return;
-
-        var raw = TxtInput.Text.Trim();
-        if (!MediaService.TryExtractHttpUrl(raw, out var uri) || uri == null)
-        {
-            // Convenience: check clipboard if input box doesn't contain a URL
-            if (Clipboard.ContainsText() && MediaService.TryExtractHttpUrl(Clipboard.GetText(), out var clipUri) && clipUri != null)
+            core.NavigationStarting += (_, e) =>
             {
-                uri = clipUri;
-                TxtInput.Text = clipUri.AbsoluteUri;
-            }
-            else
+                if (IsDisallowedSection(e.Uri)) e.Cancel = true;
+            };
+            core.NavigationCompleted += async (_, e) =>
             {
-                MessageBox.Show(
-                    "请在顶部输入框粘贴视频直链（.mp4 / .webm）或抖音分享链接（https://v.douyin.com/...），再点击下载。",
-                    "DouyinLite",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-                TxtInput.Focus();
-                return;
-            }
-        }
-
-        _isDownloading = true;
-        BtnDownload.IsEnabled = false;
-        FlashDownloadButton("⬇ 0%", autoReset: false);
-
-        var progress = new Progress<string>(p => BtnDownload.Content = $"⬇ {p}");
-        var result = await _media.DownloadAsync(uri, _cookiesFilePath, progress, _cts.Token);
-
-        _isDownloading = false;
-        BtnDownload.IsEnabled = true;
-
-        if (result.Ok)
-        {
-            FlashDownloadButton("✓ 已保存", autoReset: true);
-            TxtInput.Text = "";
-            ReloadLibrary(result.SavedPath);
-            if (!string.IsNullOrEmpty(result.SavedPath))
-                SwitchMode(swipe: true);
-        }
-        else
-        {
-            FlashDownloadButton("✗ 失败", autoReset: true);
-            MessageBox.Show(result.Message, "DouyinLite 下载提示", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-    }
-
-    private void BtnImport_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new OpenFileDialog
-        {
-            Title = "选择要导入的视频文件",
-            Filter = "视频文件|*.mp4;*.m4v;*.mov;*.webm;*.mkv;*.avi;*.wmv|所有文件|*.*",
-            Multiselect = true
-        };
-        if (dlg.ShowDialog() != true) return;
-        ImportFiles(dlg.FileNames);
-    }
-
-    private void ImportFiles(IEnumerable<string> paths)
-    {
-        string? firstAdded = null;
-        foreach (var path in paths)
-        {
-            var item = _media.CreateItemFromFile(path);
-            if (item == null) continue;
-            if (_allItems.Any(i => string.Equals(i.FilePath, item.FilePath, StringComparison.OrdinalIgnoreCase)))
+                SyncActiveTab(core.Source);
+                if (!e.IsSuccess) return;
+                try { await core.ExecuteScriptAsync("window.__dyLiteClean && window.__dyLiteClean()"); } catch { }
+                if (_wantSwipeMode)
+                {
+                    await Task.Delay(500);
+                    try { await core.ExecuteScriptAsync("window.__dyLiteGo && window.__dyLiteGo('swipe')"); } catch { }
+                }
+            };
+            core.SourceChanged += (_, _) => SyncActiveTab(core.Source);
+            core.DocumentTitleChanged += (_, _) =>
             {
-                firstAdded ??= item.FilePath;
-                continue;
-            }
-            _allItems.Insert(0, item);
-            firstAdded ??= item.FilePath;
-            _ = _media.PopulateMetadataAsync(item, _cts.Token);
-        }
-        if (firstAdded != null)
-        {
-            ApplyFilter(firstAdded);
-            SwitchMode(swipe: true);
-        }
-    }
+                _currentTitle = core.DocumentTitle ?? "";
+                Title = string.IsNullOrWhiteSpace(_currentTitle) ? "DouyinLite" : $"{CleanTitle(_currentTitle)} — DouyinLite";
+            };
+            core.NewWindowRequested += (_, e) =>
+            {
+                if (e.Uri.Contains("passport", StringComparison.OrdinalIgnoreCase)) return;
+                e.Handled = true;
+                if (!IsDisallowedSection(e.Uri) && e.Uri.Contains("douyin.com", StringComparison.OrdinalIgnoreCase))
+                    core.Navigate(e.Uri);
+            };
+            core.DownloadStarting += (_, e) =>
+            {
+                var fn = Path.GetFileName(e.ResultFilePath);
+                if (string.IsNullOrWhiteSpace(fn)) fn = $"douyin_{DateTime.Now:yyyyMMdd_HHmmss}.mp4";
+                var target = MakeUniquePath(Path.Combine(_downloadDir, SanitizeFileName(fn)));
+                e.ResultFilePath = target;
+                e.Handled = true;
+                FlashDownload("⬇ 下载中", false);
+                e.DownloadOperation.StateChanged += (op, _) =>
+                {
+                    if (op is CoreWebView2DownloadOperation d)
+                    {
+                        if (d.State == CoreWebView2DownloadState.Completed)
+                            Dispatcher.Invoke(() => FlashDownload("✓ 已保存", true));
+                        else if (d.State == CoreWebView2DownloadState.Interrupted)
+                            Dispatcher.Invoke(() => FlashDownload("✗ 中断", true));
+                    }
+                };
+            };
+            core.WebResourceResponseReceived += OnMediaResponse;
 
-    private void BtnOpenWebsite_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(OfficialDouyinUrl) { UseShellExecute = true });
+            core.Navigate(SwipeUrl);
+            _ramTimer.Start();
+            UpdateEcoBadge();
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"无法打开默认浏览器: {ex.Message}", "DouyinLite", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show($"无法初始化 Microsoft Edge WebView2 运行时：\n\n{ex.Message}", "DouyinLite", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    // =========================================================================
+    // Navigation, Search, Login, Download
+    // =========================================================================
+
+    private async void BtnGrid_Click(object sender, RoutedEventArgs e) => await SwitchModeAsync(false);
+    private async void BtnSwipe_Click(object sender, RoutedEventArgs e) => await SwitchModeAsync(true);
+
+    private async Task SwitchModeAsync(bool swipe)
+    {
+        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        _wantSwipeMode = swipe;
+        SetActiveTab(swipe ? "swipe" : "grid");
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+        try
+        {
+            var res = JsonSerializer.Deserialize<string>(
+                await core.ExecuteScriptAsync($"window.__dyLiteGo ? window.__dyLiteGo('{(swipe ? "swipe" : "grid")}') : 'miss'"));
+            if (res is null or "miss" or "fallback")
+                core.Navigate(swipe ? SwipeUrl : GridUrl);
+        }
+        catch { core.Navigate(swipe ? SwipeUrl : GridUrl); }
+    }
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) =>
+        TxtPlaceholder.Visibility = string.IsNullOrEmpty(TxtSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+
+    private async void TxtSearch_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) { e.Handled = true; await PerformSearchAsync(); }
+    }
+
+    private async void BtnSearch_Click(object sender, RoutedEventArgs e) => await PerformSearchAsync();
+
+    private async Task PerformSearchAsync()
+    {
+        var kw = TxtSearch.Text.Trim();
+        if (string.IsNullOrEmpty(kw)) { TxtSearch.Focus(); return; }
+        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        _wantSwipeMode = false;
+        SetActiveTab("search");
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+        try
+        {
+            var res = JsonSerializer.Deserialize<string>(
+                await core.ExecuteScriptAsync($"window.__dyLiteSearch ? window.__dyLiteSearch({JsonSerializer.Serialize(kw)}) : 'miss'"));
+            if (res == "ok") return;
+        }
+        catch { }
+        core.Navigate($"https://www.douyin.com/search/{Uri.EscapeDataString(kw)}?type=general");
+    }
+
+    private async void BtnLogin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        if (Web.CoreWebView2 == null) return;
+        const string js = """
+            (() => {
+              const btn = Array.from(document.querySelectorAll('button, a, div[role="button"]'))
+                .find(el => ['登录', '立即登录'].includes((el.innerText || '').trim()) || el.getAttribute('data-e2e') === 'login-button');
+              if (btn) btn.click();
+            })();
+            """;
+        try { await Web.CoreWebView2.ExecuteScriptAsync(js); } catch { }
     }
 
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(_media.LibraryDir);
-        Process.Start(new ProcessStartInfo("explorer.exe")
-        {
-            UseShellExecute = false,
-            ArgumentList = { _media.LibraryDir }
-        });
-    }
-
-    private void BtnCookie_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new OpenFileDialog
-        {
-            Title = "可选：手动选择 Netscape 格式 cookies.txt（仅传递给 yt-dlp，不会上传或读取浏览器数据库）",
-            Filter = "Cookies 文本文件 (*.txt)|*.txt|所有文件|*.*"
-        };
-        if (dlg.ShowDialog() == true)
-        {
-            _cookiesFilePath = dlg.FileName;
-            BtnCookie.ToolTip = $"已指定 Cookies 文件: {Path.GetFileName(_cookiesFilePath)}（仅传递给 yt-dlp）";
-            MessageBox.Show(
-                $"已设置本次会话的 Cookies 文件：\n{_cookiesFilePath}\n\n仅在调用 yt-dlp 时通过 --cookies 参数传递，软件关闭后不持久化保存。",
-                "DouyinLite",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-        }
-    }
-
-    private void Card_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: VideoItem item })
-        {
-            var idx = _filteredItems.IndexOf(item);
-            if (idx >= 0)
-            {
-                _isSwipeMode = true;
-                UpdateViewVisibility();
-                PlayAtIndex(idx);
-            }
-        }
-    }
-
-    private void MenuPlay_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuItem { Tag: VideoItem item })
-        {
-            var idx = _filteredItems.IndexOf(item);
-            if (idx >= 0) { SwitchMode(swipe: true); PlayAtIndex(idx); }
-        }
-    }
-
-    private void MenuOpenFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuItem { Tag: VideoItem item } && File.Exists(item.FilePath))
-        {
-            Process.Start(new ProcessStartInfo("explorer.exe")
-            {
-                UseShellExecute = false,
-                ArgumentList = { "/select,", item.FilePath }
-            });
-        }
-    }
-
-    private void MenuCopyPath_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuItem { Tag: VideoItem item })
-            Clipboard.SetText(item.FilePath);
-    }
-
-    private void MenuDelete_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuItem { Tag: VideoItem item }) return;
-        var res = MessageBox.Show(
-            $"确定永久删除文件？\n\n{item.FilePath}",
-            "确认删除",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
-        if (res != MessageBoxResult.Yes) return;
-
-        try
-        {
-            if (string.Equals(_currentIndex >= 0 && _currentIndex < _filteredItems.Count ? _filteredItems[_currentIndex].FilePath : "", item.FilePath, StringComparison.OrdinalIgnoreCase))
-                StopPlayer();
-            if (File.Exists(item.FilePath))
-                File.Delete(item.FilePath);
-            ReloadLibrary();
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"删除失败: {ex.Message}", "DouyinLite", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
-
-    private void Window_DragOver(object sender, DragEventArgs e)
-    {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void Window_Drop(object sender, DragEventArgs e)
-    {
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
-            ImportFiles(files);
+        Directory.CreateDirectory(_downloadDir);
+        Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = false, ArgumentList = { _downloadDir } });
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (TxtInput.IsFocused) return;
+        if (e.Key == Key.F5) { Web.CoreWebView2?.Reload(); e.Handled = true; }
+        else if (e.Key == Key.L && Keyboard.Modifiers == ModifierKeys.Control) { TxtSearch.Focus(); TxtSearch.SelectAll(); e.Handled = true; }
+        else if (e.Key == Key.D && Keyboard.Modifiers == ModifierKeys.Control) { _ = DownloadCurrentVideoAsync(); e.Handled = true; }
+    }
 
-        switch (e.Key)
+    private void SetActiveTab(string tab)
+    {
+        var accent = (Brush)FindResource("Accent");
+        var idle = new SolidColorBrush(Color.FromRgb(36, 39, 56));
+        BtnGrid.Background = tab == "grid" ? accent : idle;
+        BtnSwipe.Background = tab == "swipe" ? accent : idle;
+    }
+
+    private void SyncActiveTab(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (url.Contains("/search/", StringComparison.OrdinalIgnoreCase)) SetActiveTab("search");
+        else if (url.Contains("modal_id=", StringComparison.OrdinalIgnoreCase) || url.Contains("/video/", StringComparison.OrdinalIgnoreCase)) SetActiveTab("swipe");
+        else if (url.Contains("/jingxuan", StringComparison.OrdinalIgnoreCase) && !_wantSwipeMode) SetActiveTab("grid");
+    }
+
+    private static bool IsDisallowedSection(string uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri) || !uri.Contains("douyin.com", StringComparison.OrdinalIgnoreCase)) return false;
+        if (uri.Contains("passport", StringComparison.OrdinalIgnoreCase)) return false;
+        string[] blocked = ["live.douyin.com", "/channel/", "/vs", "/series", "/hot", "/game", "/mall", "/downloadpage"];
+        return blocked.Any(b => uri.Contains(b, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void OnMediaResponse(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        try
         {
-            case Key.Space:
-                TogglePlayPause();
-                e.Handled = true;
-                break;
-            case Key.Down:
-                if (_isSwipeMode && _filteredItems.Count > 0) { PlayAtIndex(_currentIndex + 1); e.Handled = true; }
-                break;
-            case Key.Up:
-                if (_isSwipeMode && _filteredItems.Count > 0) { PlayAtIndex(_currentIndex - 1); e.Handled = true; }
-                break;
-            case Key.Left:
-                if (_isSwipeMode && Player.NaturalDuration.HasTimeSpan)
+            var uri = e.Request.Uri;
+            if (!uri.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return;
+            if (e.Response.StatusCode is not (200 or 206)) return;
+
+            var headers = e.Response.Headers;
+            var ct = headers.Contains("Content-Type") ? headers.GetHeader("Content-Type") : "";
+            var isVideo = ct.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+            var isCdn = uri.Contains("douyinvod.com", StringComparison.OrdinalIgnoreCase) ||
+                        uri.Contains("bytevcloudcdn.com", StringComparison.OrdinalIgnoreCase) ||
+                        uri.Contains("zjcdn.com", StringComparison.OrdinalIgnoreCase);
+            var isMp4 = uri.Contains(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                        uri.Contains("mime_type=video_mp4", StringComparison.OrdinalIgnoreCase);
+            if (!isVideo && !(isCdn && (isMp4 || ct.Contains("octet-stream", StringComparison.OrdinalIgnoreCase)))) return;
+            if (uri.Contains("mime_type=audio", StringComparison.OrdinalIgnoreCase)) return;
+
+            long len = 0;
+            if (headers.Contains("Content-Range"))
+            {
+                var r = headers.GetHeader("Content-Range");
+                var sl = r.LastIndexOf('/');
+                if (sl >= 0) long.TryParse(r[(sl + 1)..], out len);
+            }
+            if (len == 0 && headers.Contains("Content-Length"))
+                long.TryParse(headers.GetHeader("Content-Length"), out len);
+            if (len > 0 && len < 150_000) return;
+
+            var pageUrl = Web.CoreWebView2?.Source ?? "";
+            var title = CleanTitle(_currentTitle);
+            lock (_captureLock)
+            {
+                var existing = _captured.FirstOrDefault(v => string.Equals(v.Url, uri, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
                 {
-                    Player.Position = TimeSpan.FromSeconds(Math.Max(0, Player.Position.TotalSeconds - 5));
-                    e.Handled = true;
+                    if (len > existing.ContentLength) existing.ContentLength = len;
+                    existing.CapturedAt = DateTime.Now;
+                    return;
                 }
-                break;
-            case Key.Right:
-                if (_isSwipeMode && Player.NaturalDuration.HasTimeSpan)
-                {
-                    Player.Position = TimeSpan.FromSeconds(Math.Min(Player.NaturalDuration.TimeSpan.TotalSeconds, Player.Position.TotalSeconds + 5));
-                    e.Handled = true;
-                }
-                break;
-            case Key.M:
-                BtnMute_Click(sender, e);
-                e.Handled = true;
-                break;
-            case Key.F:
-                ToggleFullscreen();
-                e.Handled = true;
-                break;
-            case Key.Escape:
-                if (_isFullscreen) { ToggleFullscreen(); e.Handled = true; }
-                break;
-            case Key.L when Keyboard.Modifiers == ModifierKeys.Control:
-                TxtInput.Focus();
-                TxtInput.SelectAll();
-                e.Handled = true;
-                break;
+                _captured.Insert(0, new CapturedVideo { Url = uri, ContentLength = len, PageUrl = pageUrl, Title = title });
+                if (_captured.Count > 30) _captured.RemoveRange(30, _captured.Count - 30);
+            }
         }
+        catch { }
+    }
+
+    private async void BtnDownload_Click(object sender, RoutedEventArgs e) => await DownloadCurrentVideoAsync();
+
+    private void BtnStreams_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        List<CapturedVideo> snap;
+        lock (_captureLock) snap = [.. _captured];
+        if (snap.Count == 0)
+        {
+            menu.Items.Add(new MenuItem { Header = "暂无捕获视频（请先播放）", IsEnabled = false });
+        }
+        else
+        {
+            foreach (var v in snap)
+            {
+                var mi = new MenuItem { Header = v.MenuLabel };
+                mi.Click += async (_, _) =>
+                {
+                    var name = string.IsNullOrWhiteSpace(v.Title) ? "douyin_video" : v.Title;
+                    var vid = ExtractVideoId(v.PageUrl);
+                    if (!string.IsNullOrEmpty(vid)) name = $"{name}_{vid}";
+                    await DownloadToFileAsync(v.Url, MakeUniquePath(Path.Combine(_downloadDir, SanitizeFileName(name) + ".mp4")));
+                };
+                menu.Items.Add(mi);
+            }
+            menu.Items.Add(new Separator());
+            var clr = new MenuItem { Header = "清空捕获列表" };
+            clr.Click += (_, _) => { lock (_captureLock) _captured.Clear(); };
+            menu.Items.Add(clr);
+        }
+        menu.PlacementTarget = BtnStreams;
+        menu.IsOpen = true;
+    }
+
+    private async Task DownloadCurrentVideoAsync()
+    {
+        if (_isDownloading || Web.CoreWebView2 == null) return;
+        const string probeJs = """
+            (() => {
+              const vs = Array.from(document.querySelectorAll('video'));
+              const vh = window.innerHeight || 800;
+              let best = null, score = -1;
+              for (const v of vs) {
+                const r = v.getBoundingClientRect();
+                const s = ((!v.paused && v.readyState >= 2) ? 1e7 : 0) + Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) * Math.max(0, r.width);
+                if (s > score) { score = s; best = v; }
+              }
+              let src = best ? (best.currentSrc || best.src || '') : '';
+              const h1 = document.querySelector('h1, [data-e2e="video-desc"], .video-info-detail');
+              return JSON.stringify({ src, url: location.href, title: h1 ? (h1.innerText || '').trim().slice(0, 60) : (document.title || '') });
+            })();
+            """;
+
+        string? url = null;
+        string title = CleanTitle(_currentTitle);
+        string pageUrl = Web.CoreWebView2.Source ?? "";
+        try
+        {
+            var inner = JsonSerializer.Deserialize<string>(await Web.CoreWebView2.ExecuteScriptAsync(probeJs));
+            if (!string.IsNullOrEmpty(inner))
+            {
+                using var doc = JsonDocument.Parse(inner);
+                var src = doc.RootElement.GetProperty("src").GetString() ?? "";
+                var domTitle = doc.RootElement.GetProperty("title").GetString() ?? "";
+                pageUrl = doc.RootElement.GetProperty("url").GetString() ?? pageUrl;
+                if (!string.IsNullOrWhiteSpace(domTitle)) title = CleanTitle(domTitle);
+                if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    url = src;
+            }
+        }
+        catch { }
+
+        if (string.IsNullOrEmpty(url))
+        {
+            lock (_captureLock)
+            {
+                var m = _captured
+                    .OrderByDescending(v => !string.IsNullOrEmpty(pageUrl) && v.PageUrl == pageUrl)
+                    .ThenByDescending(v => v.CapturedAt)
+                    .ThenByDescending(v => v.ContentLength)
+                    .FirstOrDefault();
+                if (m != null) { url = m.Url; if (title == "抖音视频") title = m.Title; }
+            }
+        }
+
+        if (string.IsNullOrEmpty(url)) { FlashDownload("未捕获", true); return; }
+        var vid = ExtractVideoId(pageUrl);
+        var baseName = string.IsNullOrEmpty(vid) ? title : $"{title}_{vid}";
+        await DownloadToFileAsync(url, MakeUniquePath(Path.Combine(_downloadDir, SanitizeFileName(baseName) + ".mp4")));
+    }
+
+    private async Task DownloadToFileAsync(string url, string path)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
+        _isDownloading = true;
+        BtnDownload.IsEnabled = false;
+        FlashDownload("⬇ 0%", false);
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.Referrer = new Uri(OriginUrl);
+            var ua = Web.CoreWebView2?.Settings.UserAgent;
+            if (!string.IsNullOrWhiteSpace(ua)) req.Headers.TryAddWithoutValidation("User-Agent", ua);
+
+            if (Web.CoreWebView2?.CookieManager != null)
+            {
+                var cookies = await Web.CoreWebView2.CookieManager.GetCookiesAsync(url);
+                if (cookies.Count > 0)
+                    req.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}")));
+            }
+
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            resp.EnsureSuccessStatusCode();
+            var total = resp.Content.Headers.ContentLength ?? -1;
+
+            await using var src = await resp.Content.ReadAsStreamAsync();
+            await using var dst = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+            var buf = new byte[81920];
+            long rec = 0;
+            var tick = Environment.TickCount64;
+            int n;
+            while ((n = await src.ReadAsync(buf)) > 0)
+            {
+                await dst.WriteAsync(buf.AsMemory(0, n));
+                rec += n;
+                var now = Environment.TickCount64;
+                if (now - tick >= 150)
+                {
+                    tick = now;
+                    BtnDownload.Content = total > 0 ? $"⬇ {(int)Math.Clamp(rec * 100 / total, 0, 100)}%" : $"⬇ {rec / 1_048_576.0:F1}MB";
+                }
+            }
+            FlashDownload("✓ 已保存", true);
+        }
+        catch
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            FlashDownload("✗ 失败", true);
+        }
+        finally
+        {
+            _isDownloading = false;
+            BtnDownload.IsEnabled = true;
+        }
+    }
+
+    private void FlashDownload(string text, bool autoReset)
+    {
+        BtnDownload.Content = text;
+        if (autoReset) { _toastTimer.Stop(); _toastTimer.Start(); }
+    }
+
+    private static string ExtractVideoId(string url)
+    {
+        var m = Regex.Match(url, @"(?:/video/|modal_id=)(\d{10,25})");
+        return m.Success ? m.Groups[1].Value : "";
+    }
+
+    private static string CleanTitle(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return "抖音视频";
+        title = title.Replace(" - 抖音", "").Replace("— 抖音", "").Replace("抖音-记录美好生活", "").Trim();
+        title = Regex.Replace(title, @"\s+", " ");
+        if (title.Length > 50) title = title[..50];
+        return string.IsNullOrWhiteSpace(title) ? "抖音视频" : title;
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var safe = Path.GetFileName(name);
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(safe.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim('.', ' ');
+        return string.IsNullOrWhiteSpace(cleaned) ? "douyin_video" : cleaned;
+    }
+
+    private static string MakeUniquePath(string path)
+    {
+        if (!File.Exists(path)) return path;
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (int i = 1; i < 9999; i++)
+        {
+            var c = Path.Combine(dir, $"{stem} ({i}){ext}");
+            if (!File.Exists(c)) return c;
+        }
+        return Path.Combine(dir, $"{stem}_{DateTime.Now:HHmmssfff}{ext}");
     }
 }

@@ -638,16 +638,18 @@ public partial class MainWindow : Window
                         [data-e2e="video-info-wrap"], .video-info-detail {
                           padding-bottom: 14px !important;
                         }
-                        /* Hide clutter: danmaku, AI, 听抖音, messages badge, 点击推荐, footers, ads, promo balls */
+                        /* Hide danmaku, AI, AI抖音, 听抖音, messages badge, 点击推荐, footers, ads, promo balls */
                         footer, [data-e2e="bottom-bar"], [data-e2e="download-app"],
-                        [data-e2e="danmaku"], [data-e2e="ai-entry"], [data-e2e="im-entry"],
+                        [data-e2e="danmaku"], [data-e2e*="ai-entry"], [data-e2e*="ai_douyin"], [data-e2e*="aiDouyin"], [data-e2e="im-entry"],
                         .danmaku-container, .xgplayer-danmu,
                         [class*="DownloadGuide"], [class*="download-guide"], [class*="client-guide"],
                         [class*="floating-panel"], [class*="floating-ball"], [class*="bottom-tip"],
                         [class*="semi-notification"], [class*="related-search-card"], [class*="side-tool"],
-                        [class*="listen-douyin"], [class*="ai-search"],
+                        [class*="listen-douyin"], [class*="ai-search"], [class*="ai-douyin"], [class*="aiDouyin"],
+                        [class*="ai-entry"], [class*="aiEntry"], [class*="ai-float"], [class*="aiFloat"],
+                        [aria-label*="AI抖音"], [title*="AI抖音"],
                         a[href*="live.douyin.com"], a[href*="oceanengine.com"],
-                        a[href*="ad.toutiao.com"], a[href*="game.douyin.com"] {
+                        a[href*="ad.toutiao.com"], a[href*="game.douyin.com"], a[href*="ai.douyin.com"] {
                           display: none !important;
                         }
                         *, *::before, *::after {
@@ -730,11 +732,19 @@ public partial class MainWindow : Window
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
                         if (!txt || txt.length > 24) continue;
-                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === '问问AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
-                          const box = el.closest('[class*="item"], button, a') || el;
-                          if (box.offsetHeight < 90 && box.offsetWidth < 180) {
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
+                          const box = el.closest('[class*="item"], [class*="float"], [class*="entry"], [class*="btn"], button, a') || el;
+                          if (box.offsetHeight < 110 && box.offsetWidth < 220) {
                             box.style.setProperty('display', 'none', 'important');
                             box.dataset.dyCut = '1';
+                          }
+                          // Also hide sibling floating AI icon button if this was its hover tooltip
+                          const next = box.nextElementSibling, prev = box.previousElementSibling;
+                          for (const sib of [next, prev]) {
+                            if (sib && sib.offsetWidth > 0 && sib.offsetWidth <= 70 && sib.offsetHeight <= 70 && sib.querySelector('svg')) {
+                              sib.style.setProperty('display', 'none', 'important');
+                              sib.dataset.dyCut = '1';
+                            }
                           }
                         } else if (txt.includes('为你找到以下结果') || txt.includes('问问AI智能总结内容')) {
                           let row = el;
@@ -760,6 +770,23 @@ public partial class MainWindow : Window
                           }
                         }
                       }
+
+                      // 5. Kill floating fixed AI抖音 / AI cloud icon buttons (even when tooltip text isn't mounted yet)
+                      document.querySelectorAll('div, button, a').forEach(el => {
+                        if (el.dataset.dyCut === '1') return;
+                        const r = el.getBoundingClientRect();
+                        if (r.width >= 28 && r.width <= 72 && r.height >= 28 && r.height <= 72 && r.right >= window.innerWidth - 90) {
+                          const cs = getComputedStyle(el);
+                          if (cs.position === 'fixed' || cs.position === 'absolute') {
+                            const html = el.innerHTML || '';
+                            const lbl = (el.getAttribute('aria-label') || '') + (el.getAttribute('title') || '') + (el.textContent || '');
+                            if (lbl.includes('AI') || html.includes('ai_douyin') || html.includes('AI抖音') || />AI</.test(html)) {
+                              el.style.setProperty('display', 'none', 'important');
+                              el.dataset.dyCut = '1';
+                            }
+                          }
+                        }
+                      });
 
                       // 4. Hide non-login promo dialogs (keep login modal 100% untouched)
                       document.querySelectorAll('[role="dialog"], [class*="modal"]').forEach(m => {

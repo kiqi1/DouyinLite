@@ -44,8 +44,8 @@ internal sealed class CapturedVideo
 
 public partial class MainWindow : Window
 {
-    private const string GridUrl = "https://www.douyin.com/jingxuan";
-    private const string SwipeUrl = "https://www.douyin.com/?recommend=1";
+    private const string GridUrl = "https://www.douyin.com/jingxuan?from_nav=1";
+    private const string SwipeUrl = "https://www.douyin.com/?recommend=1&from_nav=1";
     private const string OriginUrl = "https://www.douyin.com/";
 
     private static readonly string[] BlockedHosts =
@@ -522,10 +522,15 @@ public partial class MainWindow : Window
                         // Hide grid flash while instantaneously switching into vertical swipe feed
                         document.documentElement && document.documentElement.classList.add('dy-lite-switching-swipe');
 
-                        // 1. Always try clicking native hidden "推荐" sidebar link (even if URL already says recommend=1!)
-                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, [data-e2e="douyin-navigation"] a, a[href*="recommend"], #douyin-navigation div[role="link"]'));
+                        // 1. Always click the exact "推荐" sidebar anchor (?recommend=1&from_nav=1)
+                        const navLinks = Array.from(document.querySelectorAll('a[href*="recommend=1"], a[href*="from_nav=1"]'));
                         const rec = navLinks.find(a => (a.textContent || '').trim() === '推荐');
-                        if (rec) { rec.click(); return 'spa_recommend'; }
+                        if (rec) {
+                          if (!location.search.includes('from_nav=1') || location.pathname.includes('/jingxuan')) {
+                            rec.click();
+                            return 'spa_recommend';
+                          }
+                        }
 
                         // 2. Fallback: click first real visible video card in the grid to enter full-screen swipe player
                         const cards = Array.from(document.querySelectorAll('a[href*="/video/"], [data-e2e="scroll-list"] li, li[class*="card"]'));
@@ -559,7 +564,7 @@ public partial class MainWindow : Window
                       if (mode === 'swipe') {
                         window.__dyLiteWantSwipe = true;
                         // Fast SPA refresh: click hidden 推荐 tab (avoids slow full browser reload!)
-                        const navLinks = Array.from(document.querySelectorAll('#douyin-navigation a, [data-e2e="douyin-navigation"] a, a[href*="recommend"]'));
+                        const navLinks = Array.from(document.querySelectorAll('a[href*="recommend=1"], a[href*="from_nav=1"]'));
                         const rec = navLinks.find(a => (a.textContent || '').trim() === '推荐');
                         if (rec) {
                           // If already in modal player, close & re-enter or click recommend directly

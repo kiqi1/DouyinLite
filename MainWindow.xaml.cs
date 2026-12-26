@@ -986,7 +986,7 @@ public partial class MainWindow : Window
 
             var removeBtn = new Button
             {
-                Style = (Style)FindResource("InlineRefreshBtn"),
+                Style = (Style)FindResource("GhostIconBtn"),
                 Width = 22,
                 Height = 22,
                 Margin = new Thickness(4, 0, 4, 0),

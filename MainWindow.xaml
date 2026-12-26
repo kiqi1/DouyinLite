@@ -10,6 +10,9 @@
         WindowStartupLocation="CenterScreen"
         Background="#FF000000"
         Foreground="#FFF3F5FA"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         Loaded="Window_Loaded"
         Activated="Window_Activated"
         Deactivated="Window_Deactivated"
@@ -74,7 +77,27 @@
                 </Border>
 
                 <!-- Center: Polished Search Pill + 3-item History Popup -->
-                <Border x:Name="SearchBoxBorder" Grid.Column="1" Background="{StaticResource BgInput}" CornerRadius="8" Height="30" VerticalAlignment="Center" Margin="12,0" MaxWidth="520" MinWidth="120">
+                <Border x:Name="SearchBoxBorder"
+                        Grid.Column="1"
+                        Background="{StaticResource BgInput}"
+                        BorderBrush="{StaticResource BorderSubtle}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Height="30"
+                        VerticalAlignment="Center"
+                        Margin="12,0"
+                        MaxWidth="520"
+                        MinWidth="120">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource BorderFocus}"/>
+                                    <Setter Property="Background" Value="#FF222638"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -114,17 +137,14 @@
 
                         <Button x:Name="BtnClearSearch"
                                 Grid.Column="2"
-                                Width="24" Height="24"
+                                Style="{StaticResource GhostIconBtn}"
                                 Margin="2,0,4,0"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Cursor="Hand"
                                 Visibility="Collapsed"
                                 Click="BtnClearSearch_Click"
                                 ToolTip="清空搜索">
                             <Path Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                                  Fill="#FF8E95AC"
-                                  Width="11" Height="11"
+                                  Fill="#FF9BA2BA"
+                                  Width="10" Height="10"
                                   Stretch="Uniform"/>
                         </Button>
 
@@ -137,11 +157,15 @@
                                AllowsTransparency="True"
                                PopupAnimation="Fade">
                             <Border Width="{Binding ActualWidth, ElementName=SearchBoxBorder}"
-                                    Background="#FF1D2030"
-                                    BorderBrush="#FF2E3248"
+                                    Background="{StaticResource BgSurface}"
+                                    BorderBrush="{StaticResource BorderSubtle}"
                                     BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="4">
+                                    CornerRadius="9"
+                                    Padding="5"
+                                    Margin="0,0,0,8">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#000000" Opacity="0.55" BlurRadius="14" ShadowDepth="4"/>
+                                </Border.Effect>
                                 <StackPanel x:Name="SearchHistoryList"/>
                             </Border>
                         </Popup>

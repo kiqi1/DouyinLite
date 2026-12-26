@@ -673,7 +673,7 @@ public partial class MainWindow : Window
                           height: 100vh !important;
                           box-sizing: border-box !important;
                         }
-                        /* Remove rounded corners & ALL edge padding/margin around vertical swipe player */
+                        /* Remove only rounded corners & background gap around vertical swipe player (never collapse padding/height!) */
                         #slidelist, [data-e2e="feed-active-video"], .slider-video,
                         div[class*="playerContainer"], div[class*="video-player-container"],
                         div[class*="short-video-player"], div[class*="page-recommend-container"],
@@ -681,9 +681,9 @@ public partial class MainWindow : Window
                         [data-e2e="feed-video"] {
                           border-radius: 0 !important;
                           border: none !important;
-                          margin: 0 !important;
-                          padding: 0 !important;
-                          top: 0 !important;
+                        }
+                        #douyin-right-container {
+                          background: #000 !important;
                         }
                         /* Ensure captions & controls never clip at bottom edge */
                         [data-e2e="video-info-wrap"], .video-info-detail {
@@ -836,18 +836,14 @@ public partial class MainWindow : Window
                         }
                       });
 
-                      // 6. Flush rounded corners & ALL 4 edge gaps along the active vertical <video> ancestor chain (sibling captions/grid stay untouched!)
+                      // 6. Remove only rounded corners on the immediate <video> wrapper chain (keeps layout padding, arrows, and overflow intact!)
                       document.querySelectorAll('video').forEach(v => {
                         const r = v.getBoundingClientRect();
                         if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.35) {
                           v.style.setProperty('border-radius', '0px', 'important');
                           let el = v.parentElement;
-                          for (let i = 0; i < 10 && el && el !== document.documentElement; i++) {
+                          for (let i = 0; i < 4 && el && el !== document.body; i++) {
                             el.style.setProperty('border-radius', '0px', 'important');
-                            el.style.setProperty('margin', '0px', 'important');
-                            el.style.setProperty('padding', '0px', 'important');
-                            el.style.setProperty('border', 'none', 'important');
-                            el.style.setProperty('max-width', '100vw', 'important');
                             el = el.parentElement;
                           }
                         }

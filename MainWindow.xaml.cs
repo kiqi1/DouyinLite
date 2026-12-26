@@ -810,9 +810,21 @@ public partial class MainWindow : Window
     private async Task SwitchModeAsync(bool swipe)
     {
         if (_ecoState != EcoState.Active) await WakeToActiveAsync();
+        var core = Web.CoreWebView2;
+
+        // Clicking the already-active red pill refreshes that feed immediately
+        var alreadyOnThisTab = swipe
+            ? SwipeTabWrap.Background == (Brush)FindResource("Accent")
+            : GridTabWrap.Background == (Brush)FindResource("Accent");
+
+        if (alreadyOnThisTab && core != null)
+        {
+            core.Navigate(swipe ? SwipeUrl : GridUrl);
+            return;
+        }
+
         _wantSwipeMode = swipe;
         SetActiveTab(swipe ? "swipe" : "grid");
-        var core = Web.CoreWebView2;
         if (core == null) return;
         try
         {

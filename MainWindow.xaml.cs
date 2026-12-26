@@ -848,6 +848,110 @@ public partial class MainWindow : Window
             core.Navigate(GridUrl);
     }
 
+    private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        ShowSearchHistoryPopup();
+
+    private void TxtSearch_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        ShowSearchHistoryPopup();
+
+    private void ShowSearchHistoryPopup()
+    {
+        if (_settings.SearchHistory.Count == 0)
+        {
+            SearchHistoryPopup.IsOpen = false;
+            return;
+        }
+
+        SearchHistoryList.Children.Clear();
+        foreach (var entry in _settings.SearchHistory.Take(3).ToList())
+        {
+            var row = new Grid { Height = 30, Cursor = Cursors.Hand };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"),
+                Fill = new SolidColorBrush(Color.FromRgb(120, 128, 154)),
+                Width = 12,
+                Height = 12,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 8, 0)
+            };
+            Grid.SetColumn(icon, 0);
+
+            var label = new TextBlock
+            {
+                Text = entry,
+                Foreground = new SolidColorBrush(Color.FromRgb(235, 238, 246)),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(label, 1);
+
+            var removeBtn = new Button
+            {
+                Style = (Style)FindResource("InlineRefreshBtn"),
+                Width = 22,
+                Height = 22,
+                Margin = new Thickness(4, 0, 4, 0),
+                ToolTip = "删除此记录",
+                Content = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
+                    Fill = new SolidColorBrush(Color.FromRgb(142, 149, 172)),
+                    Width = 9,
+                    Height = 9,
+                    Stretch = Stretch.Uniform
+                }
+            };
+            removeBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                _settings.SearchHistory.Remove(entry);
+                _settings.Save();
+                ShowSearchHistoryPopup();
+            };
+            Grid.SetColumn(removeBtn, 2);
+
+            row.Children.Add(icon);
+            row.Children.Add(label);
+            row.Children.Add(removeBtn);
+
+            var wrap = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
+                Child = row
+            };
+            wrap.MouseEnter += (_, _) => wrap.Background = new SolidColorBrush(Color.FromRgb(44, 48, 70));
+            wrap.MouseLeave += (_, _) => wrap.Background = Brushes.Transparent;
+            wrap.MouseLeftButtonUp += async (_, _) =>
+            {
+                SearchHistoryPopup.IsOpen = false;
+                TxtSearch.Text = entry;
+                TxtSearch.CaretIndex = entry.Length;
+                await PerformSearchAsync();
+            };
+
+            SearchHistoryList.Children.Add(wrap);
+        }
+
+        SearchHistoryPopup.IsOpen = true;
+    }
+
+    private void RecordSearchHistory(string keyword)
+    {
+        _settings.SearchHistory.RemoveAll(h => string.Equals(h, keyword, StringComparison.OrdinalIgnoreCase));
+        _settings.SearchHistory.Insert(0, keyword);
+        if (_settings.SearchHistory.Count > 3)
+            _settings.SearchHistory.RemoveRange(3, _settings.SearchHistory.Count - 3);
+        _settings.Save();
+    }
+
     private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         var hasText = !string.IsNullOrEmpty(TxtSearch.Text);
@@ -859,19 +963,35 @@ public partial class MainWindow : Window
     {
         TxtSearch.Text = "";
         TxtSearch.Focus();
+        ShowSearchHistoryPopup();
     }
 
     private async void TxtSearch_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) { e.Handled = true; await PerformSearchAsync(); }
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SearchHistoryPopup.IsOpen = false;
+            await PerformSearchAsync();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            SearchHistoryPopup.IsOpen = false;
+        }
     }
 
-    private async void BtnSearch_Click(object sender, RoutedEventArgs e) => await PerformSearchAsync();
+    private async void BtnSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SearchHistoryPopup.IsOpen = false;
+        await PerformSearchAsync();
+    }
 
     private async Task PerformSearchAsync()
     {
         var kw = TxtSearch.Text.Trim();
         if (string.IsNullOrEmpty(kw)) { TxtSearch.Focus(); return; }
+        RecordSearchHistory(kw);
+        SearchHistoryPopup.IsOpen = false;
         if (_ecoState != EcoState.Active) await WakeToActiveAsync();
         _wantSwipeMode = false;
         SetActiveTab("search");

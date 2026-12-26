@@ -73,8 +73,8 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Center: Polished Search Pill -->
-                <Border Grid.Column="1" Background="{StaticResource BgInput}" CornerRadius="8" Height="30" VerticalAlignment="Center" Margin="12,0" MaxWidth="520" MinWidth="120">
+                <!-- Center: Polished Search Pill + 3-item History Popup -->
+                <Border x:Name="SearchBoxBorder" Grid.Column="1" Background="{StaticResource BgInput}" CornerRadius="8" Height="30" VerticalAlignment="Center" Margin="12,0" MaxWidth="520" MinWidth="120">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -100,6 +100,8 @@
                                  VerticalContentAlignment="Center"
                                  FontSize="12.5"
                                  Padding="0"
+                                 GotKeyboardFocus="TxtSearch_GotKeyboardFocus"
+                                 PreviewMouseLeftButtonDown="TxtSearch_PreviewMouseLeftButtonDown"
                                  TextChanged="TxtSearch_TextChanged"
                                  KeyDown="TxtSearch_KeyDown"/>
                         <TextBlock x:Name="TxtPlaceholder"
@@ -125,6 +127,24 @@
                                   Width="11" Height="11"
                                   Stretch="Uniform"/>
                         </Button>
+
+                        <!-- Native Popup renders in its own HWND cleanly above WebView2 -->
+                        <Popup x:Name="SearchHistoryPopup"
+                               PlacementTarget="{Binding ElementName=SearchBoxBorder}"
+                               Placement="Bottom"
+                               VerticalOffset="4"
+                               StaysOpen="False"
+                               AllowsTransparency="True"
+                               PopupAnimation="Fade">
+                            <Border Width="{Binding ActualWidth, ElementName=SearchBoxBorder}"
+                                    Background="#FF1D2030"
+                                    BorderBrush="#FF2E3248"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="4">
+                                <StackPanel x:Name="SearchHistoryList"/>
+                            </Border>
+                        </Popup>
                     </Grid>
                 </Border>
 

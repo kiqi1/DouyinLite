@@ -12,6 +12,7 @@ internal sealed class AppSettings
     public bool IsMaximized { get; set; }
     public bool LastSwipeMode { get; set; } = true;
     public bool AutoPauseOnBlur { get; set; } = true;
+    public List<string> SearchHistory { get; set; } = [];
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

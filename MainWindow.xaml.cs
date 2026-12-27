@@ -1282,12 +1282,34 @@ public partial class MainWindow : Window
         if (Web.CoreWebView2 == null) return;
         const string js = """
             (() => {
-              const btn = Array.from(document.querySelectorAll('button, a, div[role="button"]'))
-                .find(el => ['登录', '立即登录'].includes((el.innerText || '').trim()) || el.getAttribute('data-e2e') === 'login-button');
-              if (btn) btn.click();
+              // 1. Prefer explicit login button attributes first
+              let btn = document.querySelector('[data-e2e="login-button"], [id*="login-button"], button[class*="login"], div[class*="login-button"]');
+              // 2. Use textContent (NOT innerText — innerText returns "" inside visibility:hidden #douyin-header!)
+              if (!btn) {
+                const all = Array.from(document.querySelectorAll('button, a, div[role="button"], #douyin-header div, #douyin-header span'));
+                btn = all.find(el => {
+                  const t = (el.textContent || '').trim();
+                  return t === '登录' || t === '立即登录' || t === '登录/注册' || t === '登录 / 注册';
+                });
+              }
+              if (btn) {
+                // Walk up to clickable button/anchor if we matched an inner span
+                const clickable = btn.closest('button, a, [role="button"]') || btn;
+                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                if (typeof clickable.click === 'function') clickable.click();
+                return 'clicked';
+              }
+              // 3. Fallback: trigger login via navigating to self profile if header button is gone
+              return 'not_found';
             })();
             """;
-        try { await Web.CoreWebView2.ExecuteScriptAsync(js); } catch { }
+        try
+        {
+            var res = JsonSerializer.Deserialize<string>(await Web.CoreWebView2.ExecuteScriptAsync(js));
+            if (res == "not_found")
+                Web.CoreWebView2.Navigate("https://www.douyin.com/user/self");
+        }
+        catch { }
     }
 
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)

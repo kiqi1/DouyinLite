@@ -271,10 +271,13 @@ public partial class MainWindow : Window
     private void UpdateMaximizedPadding()
     {
         // Prevent borderless WindowChrome from clipping ~7px outside the monitor when maximized
-        RootFrame.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+        var isMax = WindowState == WindowState.Maximized;
+        RootFrame.Margin = isMax ? new Thickness(7) : new Thickness(0);
+        if (WebHostBorder != null)
+            WebHostBorder.Padding = isMax ? new Thickness(0) : new Thickness(5, 0, 5, 5);
         if (MaxGlyph != null)
         {
-            MaxGlyph.Data = WindowState == WindowState.Maximized
+            MaxGlyph.Data = isMax
                 ? Geometry.Parse("M2,0 L9,0 L9,7 M0,2 L7,2 L7,9 L0,9 Z")
                 : Geometry.Parse("M0,0 L9,0 L9,9 L0,9 Z");
         }

@@ -9,6 +9,7 @@
         MinHeight="460"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
+        ResizeMode="CanResize"
         Background="Transparent"
         Foreground="#FFF4F6FB"
         FontFamily="Microsoft YaHei UI, Segoe UI"
@@ -23,7 +24,7 @@
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="44"
-                      ResizeBorderThickness="6"
+                      ResizeBorderThickness="7"
                       GlassFrameThickness="-1"
                       CornerRadius="10"
                       UseAeroCaptionButtons="False"/>
@@ -299,9 +300,10 @@
             </Grid>
         </Border>
 
-        <!-- Full-bleed edge-to-edge WebView2 -->
-        <wv2:WebView2 x:Name="Web"
-                      Grid.Row="1"
-                      DefaultBackgroundColor="Black"/>
+        <!-- 5px seamless black resize gutter around WebView2 HwndHost so Left/Right/Bottom edges & corners stay resizable -->
+        <Border x:Name="WebHostBorder" Grid.Row="1" Background="#FF000000" Padding="5,0,5,5">
+            <wv2:WebView2 x:Name="Web"
+                          DefaultBackgroundColor="Black"/>
+        </Border>
     </Grid>
 </Window>

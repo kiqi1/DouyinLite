@@ -697,6 +697,35 @@ public partial class MainWindow : Window
                           clip-path: inset(100%) !important;
                           pointer-events: none !important;
                         }
+                        /* When user clicks top-bar 私信 button, unclip ONLY the IM popover/drawer at top-right */
+                        html.dy-lite-im-open #douyin-header,
+                        html.dy-lite-im-open [data-e2e="douyin-header"],
+                        html.dy-lite-im-open header#douyin-header {
+                          top: 4px !important;
+                          left: auto !important;
+                          right: 16px !important;
+                          width: auto !important;
+                          height: 1px !important;
+                          min-width: 0 !important;
+                          max-height: none !important;
+                          overflow: visible !important;
+                          opacity: 1 !important;
+                          visibility: visible !important;
+                          clip-path: none !important;
+                          pointer-events: none !important;
+                          background: transparent !important;
+                          z-index: 2147483640 !important;
+                        }
+                        html.dy-lite-im-open #douyin-header * {
+                          visibility: hidden;
+                          pointer-events: none;
+                        }
+                        html.dy-lite-im-open .dy-lite-im-keep,
+                        html.dy-lite-im-open .dy-lite-im-keep * {
+                          visibility: visible !important;
+                          opacity: 1 !important;
+                          pointer-events: auto !important;
+                        }
                         #douyin-right-container, #root > div > div > main, main {
                           margin: 0 !important;
                           padding: 0 !important;
@@ -1351,28 +1380,129 @@ public partial class MainWindow : Window
         var core = Web.CoreWebView2;
         if (core == null) return;
 
-        // Open Douyin's built-in in-page 私信/消息 drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM)
+        // Toggle Douyin's built-in in-page 私信/IM drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM)
         const string dmJs = """
             (() => {
-              const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"]') || document;
-              let btn = header.querySelector('[data-e2e="im-entry"], [data-e2e*="im-entry"], [data-e2e*="message"], a[href*="/im"]');
-              if (!btn) {
-                const items = Array.from(header.querySelectorAll('div, button, a, span'));
-                btn = items.find(el => {
-                  const t = (el.textContent || '').trim();
-                  return t === '私信' || t === '消息' || /^私信\s*\d*\+?$/.test(t) || /^消息\s*\d*\+?$/.test(t);
+              const html = document.documentElement;
+              const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
+
+              // Helper to find the 私信 entry inside #douyin-header
+              const findImBtn = () => {
+                const root = header || document;
+                let btn = root.querySelector('[data-e2e="im-entry"], [data-e2e*="im-entry"], [aria-label*="私信"], a[href*="/im"]');
+                if (!btn) {
+                  const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
+                  btn = items.find(el => {
+                    if (el.childElementCount > 4) return false;
+                    const t = (el.textContent || '').trim();
+                    return t === '私信' || /^私信\s*\d*\+?$/.test(t);
+                  });
+                }
+                if (!btn) {
+                  const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
+                  btn = items.find(el => {
+                    if (el.childElementCount > 4) return false;
+                    const t = (el.textContent || '').trim();
+                    return t === '消息' || /^消息\s*\d*\+?$/.test(t);
+                  });
+                }
+                return btn ? (btn.closest('[data-e2e="im-entry"], li, button, a, [role="button"], div[tabindex]') || btn) : null;
+              };
+
+              // If already open, toggle it closed
+              if (html.classList.contains('dy-lite-im-open')) {
+                const btn = findImBtn();
+                if (btn) {
+                  btn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, view: window }));
+                  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                }
+                document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, view: window }));
+                document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, view: window }));
+                document.querySelectorAll('.dy-lite-im-keep').forEach(el => el.classList.remove('dy-lite-im-keep'));
+                html.classList.remove('dy-lite-im-open');
+                return 'closed';
+              }
+
+              const target = findImBtn();
+              if (!target) return 'not_found';
+
+              // Unclip header container at top-right BEFORE firing hover/click so Semi Popover / IM drawer gets real top-right coordinates!
+              html.classList.add('dy-lite-im-open');
+              target.classList.add('dy-lite-im-keep');
+              if (target.parentElement && target.parentElement !== header) {
+                target.parentElement.classList.add('dy-lite-im-keep');
+              }
+
+              const fireOpen = () => {
+                try {
+                  target.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                  if (typeof target.click === 'function') target.click();
+                } catch (e) {}
+              };
+
+              const fixPanels = () => {
+                try {
+                  // Keep any dropdown/drawer rendered inside #douyin-header visible
+                  if (header) {
+                    header.querySelectorAll('[class*="im"], [class*="IM"], [class*="chat"], [class*="Chat"], [class*="popover"], [class*="Popover"], [role="dialog"]').forEach(p => {
+                      p.classList.add('dy-lite-im-keep');
+                      const r = p.getBoundingClientRect();
+                      if (r.width > 180 && r.height > 150 && (r.left < 0 || r.top < 0 || r.right > window.innerWidth + 10)) {
+                        p.style.setProperty('position', 'fixed', 'important');
+                        p.style.setProperty('top', '8px', 'important');
+                        p.style.setProperty('right', '12px', 'important');
+                        p.style.setProperty('left', 'auto', 'important');
+                        p.style.setProperty('transform', 'none', 'important');
+                        p.style.setProperty('z-index', '2147483647', 'important');
+                      }
+                    });
+                  }
+                  // Also rescue any body portal popover that spawned offscreen
+                  document.querySelectorAll('.semi-portal > *, body > div[class*="popover"], body > div[class*="im"], body > div[class*="chat"]').forEach(p => {
+                    const r = p.getBoundingClientRect();
+                    if (r.width > 180 && r.height > 150 && (r.left < -20 || r.top < -20 || r.right > window.innerWidth + 20)) {
+                      p.style.setProperty('position', 'fixed', 'important');
+                      p.style.setProperty('top', '8px', 'important');
+                      p.style.setProperty('right', '12px', 'important');
+                      p.style.setProperty('left', 'auto', 'important');
+                      p.style.setProperty('transform', 'none', 'important');
+                      p.style.setProperty('z-index', '2147483647', 'important');
+                    }
+                  });
+                } catch (e) {}
+              };
+
+              requestAnimationFrame(() => {
+                fireOpen();
+                setTimeout(fixPanels, 60);
+                setTimeout(fixPanels, 220);
+                setTimeout(fixPanels, 500);
+              });
+
+              if (!window.__dyLiteImEscBound) {
+                window.__dyLiteImEscBound = true;
+                document.addEventListener('keydown', ev => {
+                  if (ev.key === 'Escape' && document.documentElement.classList.contains('dy-lite-im-open')) {
+                    document.querySelectorAll('.dy-lite-im-keep').forEach(el => el.classList.remove('dy-lite-im-keep'));
+                    document.documentElement.classList.remove('dy-lite-im-open');
+                  }
                 });
               }
-              if (btn) {
-                const target = btn.closest('button, a, [role="button"], div[tabindex]') || btn;
-                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                if (typeof target.click === 'function') target.click();
-                return 'opened';
-              }
-              return 'not_found';
+              return 'opened';
             })();
             """;
-        try { await core.ExecuteScriptAsync(dmJs); } catch { }
+        try
+        {
+            var res = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(dmJs));
+            if (res == "not_found")
+                BtnLogin_Click(sender, e);
+        }
+        catch { }
     }
 
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)

@@ -682,7 +682,6 @@ public partial class MainWindow : Window
                           overflow-x: hidden !important;
                         }
                         #douyin-navigation, [data-e2e="douyin-navigation"], #douyin-sidebar,
-                        #douyin-header, [data-e2e="douyin-header"], header#douyin-header,
                         .dy-lite-offscreen {
                           position: fixed !important;
                           top: -9999px !important;
@@ -697,28 +696,25 @@ public partial class MainWindow : Window
                           clip-path: inset(100%) !important;
                           pointer-events: none !important;
                         }
-                        /* When user clicks top-bar 私信 button, place full-width 60px header just above the viewport (-58px) so the bar itself is invisible while its IM dropdown/chat opens natively right below our top bar */
-                        html.dy-lite-im-open #douyin-header,
-                        html.dy-lite-im-open [data-e2e="douyin-header"],
-                        html.dy-lite-im-open header#douyin-header {
-                          top: -58px !important;
+                        /* Keep #douyin-header in-viewport (invisible behind content) so Douyin's <pace-island> ALWAYS hydrates React handlers for 私信/登录/头像! */
+                        #douyin-header, [data-e2e="douyin-header"], header#douyin-header {
+                          position: fixed !important;
+                          top: 0 !important;
                           left: 0 !important;
                           right: 0 !important;
                           width: 100vw !important;
-                          max-width: 100vw !important;
-                          height: 60px !important;
-                          min-width: 0 !important;
-                          max-height: none !important;
-                          overflow: visible !important;
-                          opacity: 1 !important;
-                          visibility: visible !important;
-                          clip-path: none !important;
+                          height: 56px !important;
+                          opacity: 0 !important;
                           pointer-events: none !important;
-                          background: transparent !important;
-                          z-index: 2147483640 !important;
+                          z-index: -1 !important;
                         }
-                        html.dy-lite-im-open #douyin-header * {
-                          pointer-events: auto;
+                        #douyin-header * {
+                          pointer-events: none !important;
+                        }
+                        /* Hide right-side up/down video switch arrows (^ v) */
+                        .xgplayer-playswitch, .recommend-out-switch-btn,
+                        [data-e2e="video-switch-prev-arrow"], [data-e2e="video-switch-next-arrow"] {
+                          display: none !important;
                         }
                         #douyin-right-container, #root > div > div > main, main {
                           margin: 0 !important;
@@ -801,6 +797,7 @@ public partial class MainWindow : Window
                           }
                         }
                         if (h >= 36 && h <= 96 && w > 400) {
+                          if (el.closest('#douyin-header, [data-e2e="douyin-header"]')) continue;
                           const t = el.textContent || '';
                           if (t.length < 180 && t.includes('充钻石') && t.includes('客户端') && t.includes('壁纸') && t.includes('投稿')) {
                             el.classList.add('dy-lite-offscreen'); el.dataset.dyCut = '1'; continue;
@@ -1374,88 +1371,70 @@ public partial class MainWindow : Window
         var core = Web.CoreWebView2;
         if (core == null) return;
 
-        // Toggle Douyin's built-in in-page 私信/IM drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM)
+        // Toggle Douyin's native right-side slide-in 私信 drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM).
+        // Douyin lazy-mounts [data-e2e="im-entry"] on two nested onMouseEnter handlers (header toolbar -> 消息 UL),
+        // then invoking React onClick on [data-e2e="something-button"] slides open/closed the native 356px IM drawer.
         const string dmJs = """
-            (() => {
-              const html = document.documentElement;
+            (async () => {
               const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
+              if (!header) return 'not_found';
 
-              // Helper to find the 私信 entry inside #douyin-header (supports unread badge before OR after text, e.g. "3私信")
-              const findImBtn = () => {
-                const root = header || document;
-                let btn = root.querySelector('[data-e2e="im-entry"], [data-e2e*="im-entry"], [aria-label*="私信"], a[href*="/im"]');
-                if (!btn) {
-                  const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
-                  btn = items.find(el => {
-                    if (el.childElementCount > 4) return false;
-                    const t = (el.textContent || '').replace(/\s+/g, '');
-                    return /^\d*\+?私信\d*\+?$/.test(t);
-                  });
+              const fireReactEnter = (el) => {
+                if (!el) return;
+                const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
+                if (pk && typeof el[pk]?.onMouseEnter === 'function') {
+                  try { el[pk].onMouseEnter({ target: el, currentTarget: el, type: 'mouseenter', persist() {} }); } catch (e) {}
                 }
-                if (!btn) {
-                  const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
-                  btn = items.find(el => {
-                    if (el.childElementCount > 4) return false;
-                    const t = (el.textContent || '').replace(/\s+/g, '');
-                    return /^\d*\+?消息\d*\+?$/.test(t);
-                  });
-                }
-                return btn ? (btn.closest('[data-e2e="im-entry"], li, button, a, [role="button"], div[tabindex]') || btn) : null;
+                el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
+                el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, view: window }));
               };
 
-              // If already open, toggle it closed
-              if (html.classList.contains('dy-lite-im-open')) {
-                const btn = findImBtn();
-                if (btn) {
-                  btn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, view: window }));
-                  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+              let entry = header.querySelector('[data-e2e="im-entry"]');
+
+              // Lazy-hydrate <pace-island> & mount [data-e2e="im-entry"] on first click (instant on subsequent clicks)
+              if (!entry) {
+                for (let i = 0; i < 40 && !entry; i++) {
+                  const wakeBoxes = Array.from(header.querySelectorAll('div')).filter(d => {
+                    const pk = Object.keys(d).find(k => k.startsWith('__reactProps'));
+                    return pk && typeof d[pk]?.onMouseEnter === 'function' && /消息|私信/.test(d.textContent || '');
+                  });
+                  wakeBoxes.forEach(fireReactEnter);
+
+                  const msgUls = Array.from(header.querySelectorAll('ul, li')).filter(u => {
+                    const t = (u.textContent || '').replace(/\s+/g, '');
+                    return /^\d*\+?(?:消息|私信)\d*\+?$/.test(t);
+                  });
+                  for (const u of msgUls) {
+                    fireReactEnter(u);
+                    if (u.firstElementChild) fireReactEnter(u.firstElementChild);
+                  }
+
+                  entry = header.querySelector('[data-e2e="im-entry"]');
+                  if (entry) break;
+                  await new Promise(r => setTimeout(r, 100));
                 }
-                document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, view: window }));
-                document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, view: window }));
-                html.classList.remove('dy-lite-im-open');
-                return 'closed';
               }
 
-              const target = findImBtn();
-              if (!target) return 'not_found';
+              if (!entry) return 'not_found';
 
-              // Position full-width header at top:-58px (bar stays above viewport; dropdown opens right below our top bar!)
-              html.classList.add('dy-lite-im-open');
-
-              const fireOpen = () => {
-                try {
-                  target.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, view: window }));
-                  target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, view: window }));
-                  target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
-                  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-                  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-                  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                  if (typeof target.click === 'function') target.click();
-                } catch (e) {}
-              };
-
-              requestAnimationFrame(() => {
-                fireOpen();
+              const nodes = [entry.querySelector('[data-e2e="something-button"]'), entry, ...entry.querySelectorAll('*')].filter(Boolean);
+              const clickNode = nodes.find(el => {
+                const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
+                return pk && typeof el[pk]?.onClick === 'function';
               });
 
-              if (!window.__dyLiteImEscBound) {
-                window.__dyLiteImEscBound = true;
-                document.addEventListener('keydown', ev => {
-                  if (ev.key === 'Escape' && document.documentElement.classList.contains('dy-lite-im-open')) {
-                    document.documentElement.classList.remove('dy-lite-im-open');
-                  }
-                });
+              if (clickNode) {
+                const pk = Object.keys(clickNode).find(k => k.startsWith('__reactProps'));
+                clickNode[pk].onClick({ target: clickNode, currentTarget: clickNode, type: 'click', stopPropagation() {}, preventDefault() {}, persist() {} });
+                return 'toggled';
               }
-              return 'opened';
+
+              const fallback = entry.querySelector('[data-e2e="something-button"]') || entry;
+              if (typeof fallback.click === 'function') fallback.click();
+              return 'toggled';
             })();
             """;
-        try
-        {
-            var res = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(dmJs));
-            if (res == "not_found")
-                BtnLogin_Click(sender, e);
-        }
-        catch { }
+        try { await core.ExecuteScriptAsync(dmJs); } catch { }
     }
 
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)

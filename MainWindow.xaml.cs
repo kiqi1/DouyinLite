@@ -837,9 +837,21 @@ public partial class MainWindow : Window
                         [data-e2e="video-info-wrap"], .video-info-detail {
                           padding-bottom: 14px !important;
                         }
-                        /* Hide danmaku, AI, AI抖音, 听抖音, 点击推荐, footers, ads, promo balls (keep IM/私信 drawer usable!) */
+                        /* Keep author avatar box solidly sized so the red "+" follow badge never collapses onto the heart icon */
+                        [data-e2e="video-avatar"] {
+                          display: inline-block !important;
+                          min-width: 42px !important;
+                          min-height: 42px !important;
+                        }
+                        [data-e2e="video-avatar"] .semi-avatar {
+                          background-color: rgba(255, 255, 255, 0.14) !important;
+                        }
+                        /* Hide danmaku overlay AND real bottom danmaku input bar ("弹 弹 发一条友好的弹幕吧 发送") */
                         footer, [data-e2e="bottom-bar"], [data-e2e="download-app"],
-                        [data-e2e="danmaku"], [data-e2e*="ai-entry"], [data-e2e*="ai_douyin"], [data-e2e*="aiDouyin"],
+                        [data-e2e="danmaku"], [data-e2e="danmaku-container"],
+                        .danmakuContainer, .danmakuInputContainer, .danmaku-container, .xgplayer-danmu, xg-danmu,
+                        [class*="danmakuSwitch"], [class*="danmaku-switch"],
+                        [data-e2e*="ai-entry"], [data-e2e*="ai_douyin"], [data-e2e*="aiDouyin"],
                         .danmaku-container, .xgplayer-danmu,
                         [class*="DownloadGuide"], [class*="download-guide"], [class*="client-guide"],
                         [class*="floating-panel"], [class*="floating-ball"], [class*="bottom-tip"],
@@ -923,14 +935,14 @@ public partial class MainWindow : Window
                         }
                       }
 
-                      // 3. Remove small junk controls: 听抖音 / 点击推荐 / AI抖音 / ad & promo cards
+                      // 3. Remove small junk controls: 听抖音 / 点击推荐 / 识别画面 / AI抖音 / ad & promo cards
                       //    (Never match bare "AI" text so searching "ai" won't hide video tags/results!)
                       const items = document.querySelectorAll('button, span, a, div');
                       for (const el of items) {
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
                         if (!txt || txt.length > 24) continue;
-                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI') {
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === '识别画面' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI') {
                           const box = el.closest('[class*="item"], [class*="float"], [class*="entry"], [class*="btn"], button, a') || el;
                           if (box.offsetHeight < 110 && box.offsetWidth < 220) {
                             box.style.setProperty('display', 'none', 'important');
@@ -946,6 +958,13 @@ public partial class MainWindow : Window
                                 sib.dataset.dyCut = '1';
                               }
                             }
+                          }
+                        } else if (txt === '直播' && location.pathname.startsWith('/search/')) {
+                          const r = el.getBoundingClientRect();
+                          if (r.top >= 0 && r.top < 70 && r.width < 80) {
+                            const tab = el.closest('span, li, div, a, button') || el;
+                            tab.style.setProperty('display', 'none', 'important');
+                            tab.dataset.dyCut = '1';
                           }
                         } else if (txt.includes('为你找到以下结果') || txt.includes('问问AI智能总结内容')) {
                           let row = el;
@@ -990,6 +1009,12 @@ public partial class MainWindow : Window
                       });
 
                       // 6. Remove 60px right black bar on [data-e2e="slideList"] & strip rounded corners on immediate <video> wrapper chain
+                      //    Also add subtle top breathing room on Grid/Search pages (0px on full-bleed swipe player).
+                      const rc = document.getElementById('douyin-right-container');
+                      if (rc) {
+                        const isFeedList = location.pathname.includes('/jingxuan') || location.pathname.startsWith('/search/');
+                        rc.style.setProperty('padding-top', isFeedList ? '12px' : '0px', 'important');
+                      }
                       document.querySelectorAll('[data-e2e="slideList"], .dy-quick-player-content').forEach(sl => {
                         sl.style.setProperty('padding-right', '0px', 'important');
                         sl.style.setProperty('padding-left', '0px', 'important');

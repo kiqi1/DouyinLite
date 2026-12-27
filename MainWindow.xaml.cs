@@ -697,35 +697,28 @@ public partial class MainWindow : Window
                           clip-path: inset(100%) !important;
                           pointer-events: none !important;
                         }
-                        /* When user clicks top-bar 私信 button, restore full-width header layout invisibly so IM popover spawns at native top-right */
+                        /* When user clicks top-bar 私信 button, place full-width 60px header just above the viewport (-58px) so the bar itself is invisible while its IM dropdown/chat opens natively right below our top bar */
                         html.dy-lite-im-open #douyin-header,
                         html.dy-lite-im-open [data-e2e="douyin-header"],
                         html.dy-lite-im-open header#douyin-header {
-                          top: 0 !important;
+                          top: -58px !important;
                           left: 0 !important;
                           right: 0 !important;
                           width: 100vw !important;
                           max-width: 100vw !important;
-                          height: 1px !important;
+                          height: 60px !important;
                           min-width: 0 !important;
                           max-height: none !important;
                           overflow: visible !important;
                           opacity: 1 !important;
-                          visibility: hidden !important;
+                          visibility: visible !important;
                           clip-path: none !important;
                           pointer-events: none !important;
                           background: transparent !important;
                           z-index: 2147483640 !important;
                         }
                         html.dy-lite-im-open #douyin-header * {
-                          visibility: hidden;
-                          pointer-events: none;
-                        }
-                        html.dy-lite-im-open .dy-lite-im-keep,
-                        html.dy-lite-im-open .dy-lite-im-keep * {
-                          visibility: visible !important;
-                          opacity: 1 !important;
-                          pointer-events: auto !important;
+                          pointer-events: auto;
                         }
                         #douyin-right-container, #root > div > div > main, main {
                           margin: 0 !important;
@@ -1387,7 +1380,7 @@ public partial class MainWindow : Window
               const html = document.documentElement;
               const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
 
-              // Helper to find the 私信 entry inside #douyin-header
+              // Helper to find the 私信 entry inside #douyin-header (supports unread badge before OR after text, e.g. "3私信")
               const findImBtn = () => {
                 const root = header || document;
                 let btn = root.querySelector('[data-e2e="im-entry"], [data-e2e*="im-entry"], [aria-label*="私信"], a[href*="/im"]');
@@ -1395,16 +1388,16 @@ public partial class MainWindow : Window
                   const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
                   btn = items.find(el => {
                     if (el.childElementCount > 4) return false;
-                    const t = (el.textContent || '').trim();
-                    return t === '私信' || /^私信\s*\d*\+?$/.test(t);
+                    const t = (el.textContent || '').replace(/\s+/g, '');
+                    return /^\d*\+?私信\d*\+?$/.test(t);
                   });
                 }
                 if (!btn) {
                   const items = Array.from(root.querySelectorAll('div, button, a, span, li'));
                   btn = items.find(el => {
                     if (el.childElementCount > 4) return false;
-                    const t = (el.textContent || '').trim();
-                    return t === '消息' || /^消息\s*\d*\+?$/.test(t);
+                    const t = (el.textContent || '').replace(/\s+/g, '');
+                    return /^\d*\+?消息\d*\+?$/.test(t);
                   });
                 }
                 return btn ? (btn.closest('[data-e2e="im-entry"], li, button, a, [role="button"], div[tabindex]') || btn) : null;
@@ -1419,7 +1412,6 @@ public partial class MainWindow : Window
                 }
                 document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, view: window }));
                 document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, view: window }));
-                document.querySelectorAll('.dy-lite-im-keep').forEach(el => el.classList.remove('dy-lite-im-keep'));
                 html.classList.remove('dy-lite-im-open');
                 return 'closed';
               }
@@ -1427,7 +1419,7 @@ public partial class MainWindow : Window
               const target = findImBtn();
               if (!target) return 'not_found';
 
-              // Restore full-width header layout invisibly (do NOT show the raw header button itself!)
+              // Position full-width header at top:-58px (bar stays above viewport; dropdown opens right below our top bar!)
               html.classList.add('dy-lite-im-open');
 
               const fireOpen = () => {
@@ -1442,59 +1434,14 @@ public partial class MainWindow : Window
                 } catch (e) {}
               };
 
-              const clampPanel = (p) => {
-                p.classList.add('dy-lite-im-keep');
-                const r = p.getBoundingClientRect();
-                if (r.right > window.innerWidth - 8 || r.left < 8 || r.top < 4 || r.top > window.innerHeight - 100) {
-                  p.style.setProperty('position', 'fixed', 'important');
-                  p.style.setProperty('top', '10px', 'important');
-                  p.style.setProperty('right', '14px', 'important');
-                  p.style.setProperty('left', 'auto', 'important');
-                  p.style.setProperty('transform', 'none', 'important');
-                  p.style.setProperty('max-height', 'calc(100vh - 24px)', 'important');
-                  p.style.setProperty('z-index', '2147483647', 'important');
-                }
-              };
-
-              const fixPanels = () => {
-                try {
-                  // 1. Find any opened IM/chat/popover panel inside #douyin-header (size >= 200x160 so we never unhide small nav icons)
-                  if (header) {
-                    const candidates = Array.from(header.querySelectorAll('div, section, aside'));
-                    for (const p of candidates) {
-                      if (p === header || p.contains(target) && p.offsetHeight < 140) continue;
-                      const r = p.getBoundingClientRect();
-                      if (r.width >= 200 && r.width <= 960 && r.height >= 160) {
-                        const cs = getComputedStyle(p);
-                        if (cs.position === 'fixed' || cs.position === 'absolute' || /im|chat|popover|dropdown|drawer|panel|dialog/i.test(p.className || '')) {
-                          clampPanel(p);
-                        }
-                      }
-                    }
-                  }
-                  // 2. Also clamp any portal popover in document.body so it never clips off the right edge
-                  document.querySelectorAll('.semi-portal > *, body > div[class*="popover"], body > div[class*="im"], body > div[class*="chat"], [role="dialog"]').forEach(p => {
-                    const r = p.getBoundingClientRect();
-                    if (r.width >= 200 && r.width <= 960 && r.height >= 160) {
-                      clampPanel(p);
-                    }
-                  });
-                } catch (e) {}
-              };
-
               requestAnimationFrame(() => {
                 fireOpen();
-                setTimeout(fixPanels, 60);
-                setTimeout(fixPanels, 180);
-                setTimeout(fixPanels, 420);
-                setTimeout(fixPanels, 800);
               });
 
               if (!window.__dyLiteImEscBound) {
                 window.__dyLiteImEscBound = true;
                 document.addEventListener('keydown', ev => {
                   if (ev.key === 'Escape' && document.documentElement.classList.contains('dy-lite-im-open')) {
-                    document.querySelectorAll('.dy-lite-im-keep').forEach(el => el.classList.remove('dy-lite-im-keep'));
                     document.documentElement.classList.remove('dy-lite-im-open');
                   }
                 });

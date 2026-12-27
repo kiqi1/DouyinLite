@@ -1001,6 +1001,22 @@ public partial class MainWindow : Window
                               }
                             }
                           }
+                        } else if (txt === '综合' && location.pathname.startsWith('/search/')) {
+                          // Hide the entire search sub-header bar ("综合 视频 用户 | 多列 单列 筛选") for a pure grid
+                          const r = el.getBoundingClientRect();
+                          if (r.top >= 0 && r.top < 80 && r.width < 90) {
+                            let hdr = el;
+                            for (let k = 0; k < 6; k++) {
+                              const p = hdr.parentElement;
+                              if (!p || p.tagName === 'BODY' || p.tagName === 'MAIN' || p.id === 'douyin-right-container') break;
+                              if (p.offsetHeight <= 120 && p.offsetWidth >= 300) hdr = p;
+                              else break;
+                            }
+                            if (hdr !== el && hdr.offsetHeight <= 120 && hdr.offsetWidth >= 300) {
+                              hdr.style.setProperty('display', 'none', 'important');
+                              hdr.dataset.dyCut = '1';
+                            }
+                          }
                         } else if (txt === '直播' && location.pathname.startsWith('/search/')) {
                           const r = el.getBoundingClientRect();
                           if (r.top >= 0 && r.top < 70 && r.width < 80) {

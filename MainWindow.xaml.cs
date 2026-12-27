@@ -721,9 +721,9 @@ public partial class MainWindow : Window
                         [data-e2e="video-info-wrap"], .video-info-detail {
                           padding-bottom: 14px !important;
                         }
-                        /* Hide danmaku, AI, AI抖音, 听抖音, messages badge, 点击推荐, footers, ads, promo balls */
+                        /* Hide danmaku, AI, AI抖音, 听抖音, 点击推荐, footers, ads, promo balls (keep IM/私信 drawer usable!) */
                         footer, [data-e2e="bottom-bar"], [data-e2e="download-app"],
-                        [data-e2e="danmaku"], [data-e2e*="ai-entry"], [data-e2e*="ai_douyin"], [data-e2e*="aiDouyin"], [data-e2e="im-entry"],
+                        [data-e2e="danmaku"], [data-e2e*="ai-entry"], [data-e2e*="ai_douyin"], [data-e2e*="aiDouyin"],
                         .danmaku-container, .xgplayer-danmu,
                         [class*="DownloadGuide"], [class*="download-guide"], [class*="client-guide"],
                         [class*="floating-panel"], [class*="floating-ball"], [class*="bottom-tip"],
@@ -812,7 +812,7 @@ public partial class MainWindow : Window
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
                         if (!txt || txt.length > 24) continue;
-                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI' || /^消息(\s*\(\d+\+?\))?$/.test(txt)) {
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI') {
                           const box = el.closest('[class*="item"], [class*="float"], [class*="entry"], [class*="btn"], button, a') || el;
                           if (box.offsetHeight < 110 && box.offsetWidth < 220) {
                             box.style.setProperty('display', 'none', 'important');
@@ -1344,6 +1344,37 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private async void BtnMessage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ecoState != EcoState.Active || Web.Visibility != Visibility.Visible)
+            await WakeToActiveAsync();
+        var core = Web.CoreWebView2;
+        if (core == null) return;
+
+        // Open Douyin's built-in in-page 私信/消息 drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM)
+        const string dmJs = """
+            (() => {
+              const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"]') || document;
+              let btn = header.querySelector('[data-e2e="im-entry"], [data-e2e*="im-entry"], [data-e2e*="message"], a[href*="/im"]');
+              if (!btn) {
+                const items = Array.from(header.querySelectorAll('div, button, a, span'));
+                btn = items.find(el => {
+                  const t = (el.textContent || '').trim();
+                  return t === '私信' || t === '消息' || /^私信\s*\d*\+?$/.test(t) || /^消息\s*\d*\+?$/.test(t);
+                });
+              }
+              if (btn) {
+                const target = btn.closest('button, a, [role="button"], div[tabindex]') || btn;
+                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                if (typeof target.click === 'function') target.click();
+                return 'opened';
+              }
+              return 'not_found';
+            })();
+            """;
+        try { await core.ExecuteScriptAsync(dmJs); } catch { }
+    }
+
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(_downloadDir);
@@ -1380,25 +1411,34 @@ public partial class MainWindow : Window
         var core = Web.CoreWebView2;
         if (core == null) return;
 
-        // Detect signed-in user avatar & nickname inside Douyin's hidden header (never grabs cookies or secrets)
+        // Strictly detect ONLY the signed-in user's own profile avatar (never DM sender avatars!)
         const string avatarJs = """
             (() => {
               try {
                 const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"]');
-                const scope = header || document;
-                const imgs = Array.from(scope.querySelectorAll('img'));
-                const avatar = imgs.find(img => {
-                  const src = img.currentSrc || img.src || '';
-                  if (!src.startsWith('http')) return false;
-                  if (/aweme\/100x100|aweme\/200x200|avatar|user-avatar/i.test(src)) return true;
-                  const alt = (img.alt || '').toLowerCase();
-                  return (alt.includes('头像') || alt.includes('avatar')) && src.includes('douyinpic');
-                });
+                if (!header) return JSON.stringify({ loggedIn: false, url: '' });
+
+                // 1. Direct match on user-self profile link or explicit user-avatar container
+                let avatar = header.querySelector('a[href*="/user/self"] img, [data-e2e="user-avatar"] img, [data-e2e="douyin-header-avatar"] img');
+
+                // 2. Fallback: find avatar img in header EXCLUDING any IM / DM / message / notice / popup containers, taking the LAST (far-right) one
+                if (!avatar) {
+                  const imgs = Array.from(header.querySelectorAll('img')).filter(img => {
+                    const src = img.currentSrc || img.src || '';
+                    if (!src.startsWith('http')) return false;
+                    if (img.closest('[data-e2e*="im"], [data-e2e*="notice"], [data-e2e*="message"], [class*="im-"], [class*="chat"], [class*="message"], [class*="notice"], [class*="popover"], [role="dialog"], [role="tooltip"]')) {
+                      return false;
+                    }
+                    return /aweme\/100x100|aweme\/200x200|avatar/i.test(src);
+                  });
+                  if (imgs.length > 0) avatar = imgs[imgs.length - 1];
+                }
+
                 if (avatar) {
                   return JSON.stringify({ loggedIn: true, url: avatar.currentSrc || avatar.src || '' });
                 }
-                // Check if login button is still visible in header -> definitely signed out
-                const btns = Array.from(scope.querySelectorAll('button, a'));
+
+                const btns = Array.from(header.querySelectorAll('button, a, div'));
                 const hasLoginBtn = btns.some(b => ['登录', '立即登录'].includes((b.textContent || '').trim()));
                 return JSON.stringify({ loggedIn: false, hasLoginBtn, url: '' });
               } catch (e) {

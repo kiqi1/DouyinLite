@@ -5,11 +5,11 @@
         Title="DouyinLite"
         Width="1180"
         Height="780"
-        MinWidth="680"
+        MinWidth="700"
         MinHeight="460"
         WindowStartupLocation="CenterScreen"
-        Background="#FF000000"
-        Foreground="#FFF3F5FA"
+        Background="Transparent"
+        Foreground="#FFF4F6FB"
         FontFamily="Microsoft YaHei UI, Segoe UI"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
@@ -20,14 +20,26 @@
         PreviewKeyDown="Window_PreviewKeyDown"
         Closing="Window_Closing">
 
-    <Grid>
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="44"
+                      ResizeBorderThickness="6"
+                      GlassFrameThickness="-1"
+                      CornerRadius="10"
+                      UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Grid x:Name="RootFrame">
         <Grid.RowDefinitions>
-            <RowDefinition Height="46"/>
+            <RowDefinition Height="44"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- Clean, balanced, DPI-crisp top bar -->
-        <Border Grid.Row="0" Background="{StaticResource BgBar}" BorderBrush="#FF222534" BorderThickness="0,0,0,1" Padding="12,0">
+        <!-- Single-Row Frosted Glass Merged Titlebar (Windows 11 DWM Acrylic shines through!) -->
+        <Border Grid.Row="0"
+                Background="#A612141E"
+                BorderBrush="#1EFFFFFF"
+                BorderThickness="0,1,0,1"
+                Padding="12,0,6,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -35,67 +47,73 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Unified Segmented Mode Switcher with contextual inline Refresh (↻) -->
-                <Border Grid.Column="0" Background="{StaticResource BgInput}" CornerRadius="8" Padding="3" VerticalAlignment="Center">
+                <!-- Left: Glass Segmented Mode Switcher (ONLY place with bold Accent gradient!) -->
+                <Border Grid.Column="0"
+                        Background="#18FFFFFF"
+                        BorderBrush="#20FFFFFF"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="2"
+                        VerticalAlignment="Center"
+                        WindowChrome.IsHitTestVisibleInChrome="True">
                     <StackPanel Orientation="Horizontal">
-                        <!-- 选看 + contextual refresh -->
                         <Border x:Name="GridTabWrap" CornerRadius="6" Background="Transparent">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="BtnGrid" Content="选看" Style="{StaticResource SegTabBtn}" Click="BtnGrid_Click"/>
                                 <Button x:Name="BtnRefreshGrid"
                                         Style="{StaticResource InlineRefreshBtn}"
                                         Visibility="Collapsed"
-                                        Margin="-4,0,4,0"
+                                        Margin="-4,0,3,0"
                                         ToolTip="刷新选看列表 (F5)"
                                         Click="BtnRefreshActive_Click">
                                     <Path Data="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"
-                                          Fill="#E6FFFFFF"
-                                          Width="12" Height="12"
-                                          Stretch="Uniform"/>
+                                          Fill="#E6FFFFFF" Width="11.5" Height="11.5" Stretch="Uniform"/>
                                 </Button>
                             </StackPanel>
                         </Border>
 
-                        <!-- 滑动 + contextual refresh -->
-                        <Border x:Name="SwipeTabWrap" CornerRadius="6" Background="{StaticResource Accent}" Margin="2,0,0,0">
+                        <Border x:Name="SwipeTabWrap" CornerRadius="6" Background="{StaticResource AccentGrad}" Margin="2,0,0,0">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="BtnSwipe" Content="滑动" Foreground="White" FontWeight="SemiBold" Style="{StaticResource SegTabBtn}" Click="BtnSwipe_Click"/>
                                 <Button x:Name="BtnRefreshSwipe"
                                         Style="{StaticResource InlineRefreshBtn}"
                                         Visibility="Visible"
-                                        Margin="-4,0,4,0"
+                                        Margin="-4,0,3,0"
                                         ToolTip="刷新推荐视频流 (F5)"
                                         Click="BtnRefreshActive_Click">
                                     <Path Data="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"
-                                          Fill="#E6FFFFFF"
-                                          Width="12" Height="12"
-                                          Stretch="Uniform"/>
+                                          Fill="#E6FFFFFF" Width="11.5" Height="11.5" Stretch="Uniform"/>
                                 </Button>
                             </StackPanel>
                         </Border>
                     </StackPanel>
                 </Border>
 
-                <!-- Center: Polished Search Pill + 3-item History Popup -->
+                <!-- Center: Frosted Glass Search Pill + 3-item History Popup -->
                 <Border x:Name="SearchBoxBorder"
                         Grid.Column="1"
-                        Background="{StaticResource BgInput}"
-                        BorderBrush="{StaticResource BorderSubtle}"
-                        BorderThickness="1"
                         CornerRadius="8"
-                        Height="30"
+                        Height="28"
                         VerticalAlignment="Center"
-                        Margin="12,0"
-                        MaxWidth="520"
+                        Margin="14,0"
+                        MaxWidth="440"
                         MinWidth="120"
+                        BorderThickness="1"
                         Cursor="IBeam"
+                        WindowChrome.IsHitTestVisibleInChrome="True"
                         MouseLeftButtonDown="SearchBoxBorder_MouseLeftButtonDown">
                     <Border.Style>
                         <Style TargetType="Border">
+                            <Setter Property="Background" Value="{StaticResource GlassInput}"/>
+                            <Setter Property="BorderBrush" Value="#20FFFFFF"/>
                             <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#1DFFFFFF"/>
+                                    <Setter Property="BorderBrush" Value="#30FFFFFF"/>
+                                </Trigger>
                                 <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                    <Setter Property="BorderBrush" Value="{StaticResource BorderFocus}"/>
-                                    <Setter Property="Background" Value="#FF222638"/>
+                                    <Setter Property="Background" Value="{StaticResource GlassInputFocus}"/>
+                                    <Setter Property="BorderBrush" Value="{StaticResource BorderGlassFocus}"/>
                                 </Trigger>
                             </Style.Triggers>
                         </Style>
@@ -107,15 +125,10 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Magnifier vector icon -->
                         <Path Grid.Column="0"
                               Data="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
-                              Fill="#FF78809A"
-                              Width="14" Height="14"
-                              Stretch="Uniform"
-                              VerticalAlignment="Center"
-                              Margin="10,0,6,0"
-                              IsHitTestVisible="False"/>
+                              Fill="#88FFFFFF" Width="13" Height="13" Stretch="Uniform"
+                              VerticalAlignment="Center" Margin="9,0,6,0" IsHitTestVisible="False"/>
 
                         <TextBox x:Name="TxtSearch"
                                  Grid.Column="1"
@@ -124,7 +137,7 @@
                                  CaretBrush="White"
                                  BorderThickness="0"
                                  VerticalContentAlignment="Center"
-                                 FontSize="12.5"
+                                 FontSize="12"
                                  Padding="0"
                                  GotKeyboardFocus="TxtSearch_GotKeyboardFocus"
                                  LostKeyboardFocus="TxtSearch_LostKeyboardFocus"
@@ -133,42 +146,39 @@
                         <TextBlock x:Name="TxtPlaceholder"
                                    Grid.Column="1"
                                    Text="搜索视频 / 作者..."
-                                   Foreground="#FF6E758E"
-                                   FontSize="12.5"
+                                   Foreground="#66FFFFFF"
+                                   FontSize="12"
                                    VerticalAlignment="Center"
                                    IsHitTestVisible="False"/>
 
                         <Button x:Name="BtnClearSearch"
                                 Grid.Column="2"
                                 Style="{StaticResource GhostIconBtn}"
-                                Margin="2,0,4,0"
+                                Margin="2,0,3,0"
                                 Visibility="Collapsed"
                                 Click="BtnClearSearch_Click"
                                 ToolTip="清空搜索">
                             <Path Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                                  Fill="#FF9BA2BA"
-                                  Width="10" Height="10"
-                                  Stretch="Uniform"/>
+                                  Fill="#AAFFFFFF" Width="9.5" Height="9.5" Stretch="Uniform"/>
                         </Button>
 
-                        <!-- StaysOpen=True so popup NEVER captures mouse/keyboard focus away from TxtSearch! -->
                         <Popup x:Name="SearchHistoryPopup"
                                PlacementTarget="{Binding ElementName=SearchBoxBorder}"
                                Placement="Bottom"
-                               VerticalOffset="4"
+                               VerticalOffset="5"
                                StaysOpen="True"
                                Focusable="False"
                                AllowsTransparency="True"
                                PopupAnimation="Fade">
                             <Border Width="{Binding ActualWidth, ElementName=SearchBoxBorder}"
                                     Background="{StaticResource BgSurface}"
-                                    BorderBrush="{StaticResource BorderSubtle}"
+                                    BorderBrush="{StaticResource BorderGlass}"
                                     BorderThickness="1"
-                                    CornerRadius="9"
+                                    CornerRadius="10"
                                     Padding="5"
                                     Margin="0,0,0,8">
                                 <Border.Effect>
-                                    <DropShadowEffect Color="#000000" Opacity="0.55" BlurRadius="14" ShadowDepth="4"/>
+                                    <DropShadowEffect Color="#000000" Opacity="0.58" BlurRadius="18" ShadowDepth="5"/>
                                 </Border.Effect>
                                 <StackPanel x:Name="SearchHistoryList"/>
                             </Border>
@@ -176,78 +186,113 @@
                     </Grid>
                 </Border>
 
-                <!-- Right: Eco Status Pill + Unified Download Split-Button + Folder + Avatar/Login -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- Right: Restrained Eco Indicator + Frosted Glass Download + Folder + Avatar + Native Caption Controls -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
 
-                    <!-- Compact clickable Eco status pill (replaces mysterious moon button) -->
+                    <!-- Ultra-restrained Eco status (quiet text, frosted pill on hover; click to sleep) -->
                     <Border x:Name="EcoPill"
-                            Background="#FF182620"
-                            CornerRadius="12"
+                            CornerRadius="11"
                             Height="24"
-                            Padding="9,0"
-                            Margin="0,0,8,0"
+                            Padding="7,0"
+                            Margin="0,0,6,0"
                             Cursor="Hand"
                             MouseLeftButtonUp="EcoPill_Click"
-                            ToolTip="实时内存与运行状态（后台自动节能/休眠；点击可立即进入深度休眠）">
+                            ToolTip="内存占用与休眠状态（后台自动休眠；点击可立即冻结）">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Background" Value="#1EFFFFFF"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="EcoDot" Width="6" Height="6" Fill="#FF7CE0A0" Margin="0,0,5,0"/>
+                            <Ellipse x:Name="EcoDot" Width="5" Height="5" Fill="#997CE0A0" Margin="0,0,5,0"/>
                             <TextBlock x:Name="TxtEcoBadge"
                                        Text="-- MB"
-                                       Foreground="#FF8CE0AC"
+                                       Foreground="#88E6ECF8"
                                        FontFamily="Consolas"
-                                       FontSize="11"/>
+                                       FontSize="10.5"/>
                         </StackPanel>
                     </Border>
 
-                    <!-- Unified Split Download Button -->
-                    <Border Background="{StaticResource Accent}" CornerRadius="8" ClipToBounds="True" Margin="0,0,6,0" Height="30">
+                    <!-- Refined Frosted-Glass Split Download Button (only glows accent red while downloading!) -->
+                    <Border x:Name="DownloadWrap"
+                            Background="{StaticResource GlassControl}"
+                            BorderBrush="#22FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="7"
+                            ClipToBounds="True"
+                            Margin="0,0,5,0"
+                            Height="28">
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="BtnDownload" Style="{StaticResource SplitBtnPart}" Padding="10,0,9,0" Click="BtnDownload_Click" ToolTip="下载当前播放视频 (Ctrl+D)">
+                            <Button x:Name="BtnDownload" Style="{StaticResource SplitBtnPart}" Padding="9,0,8,0" Click="BtnDownload_Click" ToolTip="下载当前播放视频 (Ctrl+D)">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Path Data="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"
-                                          Fill="White"
-                                          Width="12" Height="12"
-                                          Stretch="Uniform"
-                                          Margin="0,0,5,0"/>
-                                    <TextBlock x:Name="TxtDownloadLabel" Text="下载" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                          Fill="#EAFFFFFF" Width="11.5" Height="11.5" Stretch="Uniform" Margin="0,0,5,0"/>
+                                    <TextBlock x:Name="TxtDownloadLabel" Text="下载" FontSize="12" FontWeight="Medium" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
-                            <Rectangle Width="1" Fill="#44FFFFFF" Margin="0,6"/>
-                            <Button x:Name="BtnStreams" Style="{StaticResource SplitBtnPart}" Width="24" Click="BtnStreams_Click" ToolTip="从已捕获视频流列表中选择">
-                                <Path Data="M7 10l5 5 5-5z" Fill="White" Width="10" Height="10" Stretch="Uniform"/>
+                            <Rectangle Width="1" Fill="#26FFFFFF" Margin="0,5"/>
+                            <Button x:Name="BtnStreams" Style="{StaticResource SplitBtnPart}" Width="22" Click="BtnStreams_Click" ToolTip="选择已捕获的视频流">
+                                <Path Data="M7 10l5 5 5-5z" Fill="#CCFFFFFF" Width="9.5" Height="9.5" Stretch="Uniform"/>
                             </Button>
                         </StackPanel>
                     </Border>
 
-                    <!-- Folder Button (vector icon) -->
-                    <Button Style="{StaticResource IconBtn}" Margin="0,0,8,0" Click="BtnOpenFolder_Click" ToolTip="打开下载目录">
+                    <!-- Folder Button -->
+                    <Button Style="{StaticResource IconBtn}" Margin="0,0,7,0" Click="BtnOpenFolder_Click" ToolTip="打开下载目录">
                         <Path Data="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
-                              Fill="#FFD4D8E8"
-                              Width="14" Height="14"
-                              Stretch="Uniform"/>
+                              Fill="#D8FFFFFF" Width="13" Height="13" Stretch="Uniform"/>
                     </Button>
 
-                    <!-- Login Button (shown when signed out) -->
-                    <Button x:Name="BtnLogin" Content="登录" Style="{StaticResource LoginBtn}" Click="BtnLogin_Click" ToolTip="打开抖音官方登录弹窗"/>
+                    <!-- Login / Avatar (clean subtle white glass ring, glows accent on hover) -->
+                    <Button x:Name="BtnLogin" Content="登录" Style="{StaticResource LoginBtn}" Margin="0,0,6,0" Click="BtnLogin_Click" ToolTip="打开抖音官方登录弹窗"/>
 
-                    <!-- Circular User Avatar (auto-shown after signing in; click opens account menu!) -->
                     <Grid x:Name="AvatarWrap"
-                          Width="30" Height="30"
+                          Width="28" Height="28"
+                          Margin="0,0,6,0"
                           Visibility="Collapsed"
                           Cursor="Hand"
                           MouseLeftButtonUp="AvatarWrap_Click"
                           ToolTip="账号与偏好菜单">
-                        <Ellipse Stroke="#FFFE2C55" StrokeThickness="1.5">
+                        <Ellipse StrokeThickness="1.2">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Stroke" Value="#55FFFFFF"/>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Stroke" Value="{StaticResource Accent}"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
                             <Ellipse.Fill>
                                 <ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill"/>
                             </Ellipse.Fill>
                         </Ellipse>
                     </Grid>
+
+                    <!-- Subtle Divider before Window Controls -->
+                    <Rectangle Width="1" Height="14" Fill="#22FFFFFF" Margin="2,0,4,0"/>
+
+                    <!-- Integrated Windows 11 Minimize / Maximize / Close -->
+                    <Button Style="{StaticResource CaptionBtn}" Click="BtnMinimize_Click" ToolTip="最小化并休眠">
+                        <Path Data="M0,0 L10,0" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.1"/>
+                    </Button>
+                    <Button x:Name="BtnMaximize" Style="{StaticResource CaptionBtn}" Click="BtnMaximize_Click" ToolTip="最大化 / 还原">
+                        <Path x:Name="MaxGlyph" Data="M0,0 L9,0 L9,9 L0,9 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.1"/>
+                    </Button>
+                    <Button Style="{StaticResource CaptionCloseBtn}" Click="BtnClose_Click" ToolTip="关闭">
+                        <Path Data="M0,0 L9,9 M9,0 L0,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
+                    </Button>
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- Full-bleed edge-to-edge WebView2 (ZERO bottom black bar) -->
+        <!-- Full-bleed edge-to-edge WebView2 -->
         <wv2:WebView2 x:Name="Web"
                       Grid.Row="1"
                       DefaultBackgroundColor="Black"/>

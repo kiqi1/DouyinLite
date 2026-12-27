@@ -219,6 +219,7 @@ public partial class MainWindow : Window
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         EnableDarkTitleBar();
+        UpdateMaximizedPadding();
         await InitWebViewAsync();
     }
 
@@ -242,8 +243,37 @@ public partial class MainWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             int dark = 1;
             _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+
+            // Enable native Windows 11 Acrylic frosted glass (DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_TRANSIENTWINDOW = 3)
+            int acrylic = 3;
+            int hr = DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int));
+            if (hr != 0)
+            {
+                // Fallback to Mica (2) on builds where Acrylic backdrop isn't supported
+                int mica = 2;
+                _ = DwmSetWindowAttribute(hwnd, 38, ref mica, sizeof(int));
+            }
         }
         catch { }
+    }
+
+    private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void BtnMaximize_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void UpdateMaximizedPadding()
+    {
+        // Prevent borderless WindowChrome from clipping ~7px outside the monitor when maximized
+        RootFrame.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+        if (MaxGlyph != null)
+        {
+            MaxGlyph.Data = WindowState == WindowState.Maximized
+                ? Geometry.Parse("M2,0 L9,0 L9,7 M0,2 L7,2 L7,9 L0,9 Z")
+                : Geometry.Parse("M0,0 L9,0 L9,9 L0,9 Z");
+        }
     }
 
     // =========================================================================
@@ -273,6 +303,7 @@ public partial class MainWindow : Window
 
     private async void Window_StateChanged(object sender, EventArgs e)
     {
+        UpdateMaximizedPadding();
         if (Web.CoreWebView2 == null) return;
         if (WindowState == WindowState.Minimized)
         {
@@ -446,21 +477,18 @@ public partial class MainWindow : Window
         {
             case EcoState.Active:
                 TxtEcoBadge.Text = $"{mb:F0}MB";
-                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(140, 224, 172));
-                EcoDot.Fill = new SolidColorBrush(Color.FromRgb(124, 224, 160));
-                EcoPill.Background = new SolidColorBrush(Color.FromRgb(24, 38, 32));
+                TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromArgb(145, 230, 236, 248));
+                EcoDot.Fill = new SolidColorBrush(Color.FromArgb(165, 124, 224, 160));
                 break;
             case EcoState.SoftBackground:
                 TxtEcoBadge.Text = $"节能 {mb:F0}MB";
                 TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(245, 200, 100));
                 EcoDot.Fill = new SolidColorBrush(Color.FromRgb(245, 200, 100));
-                EcoPill.Background = new SolidColorBrush(Color.FromRgb(46, 40, 24));
                 break;
             case EcoState.DeepSleep:
                 TxtEcoBadge.Text = _isSuspended ? $"冻结 {mb:F0}MB" : $"休眠 {mb:F0}MB";
                 TxtEcoBadge.Foreground = new SolidColorBrush(Color.FromRgb(135, 190, 255));
                 EcoDot.Fill = new SolidColorBrush(Color.FromRgb(135, 190, 255));
-                EcoPill.Background = new SolidColorBrush(Color.FromRgb(24, 36, 51));
                 break;
         }
     }
@@ -1018,8 +1046,8 @@ public partial class MainWindow : Window
 
         // Clicking the already-active red pill refreshes instantly via SPA route (falls back to Navigate)
         var alreadyOnThisTab = swipe
-            ? SwipeTabWrap.Background == (Brush)FindResource("Accent")
-            : GridTabWrap.Background == (Brush)FindResource("Accent");
+            ? SwipeTabWrap.Background != Brushes.Transparent
+            : GridTabWrap.Background != Brushes.Transparent;
 
         if (alreadyOnThisTab && core != null)
         {
@@ -1327,7 +1355,7 @@ public partial class MainWindow : Window
 
     private void SetActiveTab(string tab)
     {
-        var accent = (Brush)FindResource("Accent");
+        var accent = (Brush)FindResource("AccentGrad");
         var muted = (Brush)FindResource("TextMuted");
         var isGrid = tab == "grid";
         var isSwipe = tab == "swipe";
@@ -1599,6 +1627,7 @@ public partial class MainWindow : Window
         var ct = _downloadCts.Token;
 
         BtnDownload.ToolTip = "点击取消当前下载";
+        DownloadWrap.Background = (Brush)FindResource("AccentGrad");
         FlashDownload("0% ✕", false);
 
         try
@@ -1653,6 +1682,7 @@ public partial class MainWindow : Window
         finally
         {
             _isDownloading = false;
+            DownloadWrap.Background = (Brush)FindResource("GlassControl");
             if (string.IsNullOrEmpty(_lastSavedFilePath))
                 BtnDownload.ToolTip = "下载当前播放视频 (Ctrl+D)";
         }

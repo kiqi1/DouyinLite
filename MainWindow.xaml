@@ -24,7 +24,7 @@
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="44"
-                      ResizeBorderThickness="7"
+                      ResizeBorderThickness="8"
                       GlassFrameThickness="-1"
                       CornerRadius="10"
                       UseAeroCaptionButtons="False"/>
@@ -300,8 +300,8 @@
             </Grid>
         </Border>
 
-        <!-- 5px seamless black resize gutter around WebView2 HwndHost so Left/Right/Bottom edges & corners stay resizable -->
-        <Border x:Name="WebHostBorder" Grid.Row="1" Background="#FF000000" Padding="5,0,5,5">
+        <!-- 4px seamless black resize gutter around WebView2 HwndHost so Left/Right/Bottom edges & corners stay resizable -->
+        <Border x:Name="WebHostBorder" Grid.Row="1" Background="#FF000000" Padding="4,0,4,4">
             <wv2:WebView2 x:Name="Web"
                           DefaultBackgroundColor="Black"/>
         </Border>

@@ -248,17 +248,52 @@ public partial class MainWindow : Window
             int round = 2;
             _ = DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
 
-            // Enable native Windows 11 Acrylic frosted glass (DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_TRANSIENTWINDOW = 3)
-            int acrylic = 3;
-            int hr = DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int));
-            if (hr != 0)
+            SetBackdropEnabled(hwnd, true);
+
+            // Hook WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE to pause heavy Acrylic re-blur & JS DOM clean during drag for silky-smooth resizing
+            HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+        }
+        catch { }
+    }
+
+    private static void SetBackdropEnabled(IntPtr hwnd, bool enabled)
+    {
+        try
+        {
+            if (enabled)
             {
-                // Fallback to Mica (2) on builds where Acrylic backdrop isn't supported
-                int mica = 2;
-                _ = DwmSetWindowAttribute(hwnd, 38, ref mica, sizeof(int));
+                int acrylic = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+                int hr = DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int));
+                if (hr != 0)
+                {
+                    int mica = 2;
+                    _ = DwmSetWindowAttribute(hwnd, 38, ref mica, sizeof(int));
+                }
+            }
+            else
+            {
+                int none = 1; // DWMSBT_NONE during live drag so DWM doesn't re-blur every 1px
+                _ = DwmSetWindowAttribute(hwnd, 38, ref none, sizeof(int));
             }
         }
         catch { }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_ENTERSIZEMOVE = 0x0231;
+        const int WM_EXITSIZEMOVE = 0x0232;
+        if (msg == WM_ENTERSIZEMOVE)
+        {
+            SetBackdropEnabled(hwnd, false);
+            _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = true;");
+        }
+        else if (msg == WM_EXITSIZEMOVE)
+        {
+            SetBackdropEnabled(hwnd, true);
+            _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = false;");
+        }
+        return IntPtr.Zero;
     }
 
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -274,7 +309,7 @@ public partial class MainWindow : Window
         var isMax = WindowState == WindowState.Maximized;
         RootFrame.Margin = isMax ? new Thickness(7) : new Thickness(0);
         if (WebHostBorder != null)
-            WebHostBorder.Padding = isMax ? new Thickness(0) : new Thickness(5, 0, 5, 5);
+            WebHostBorder.Padding = isMax ? new Thickness(0) : new Thickness(4, 0, 4, 4);
         if (MaxGlyph != null)
         {
             MaxGlyph.Data = isMax
@@ -714,10 +749,14 @@ public partial class MainWindow : Window
                         #douyin-header * {
                           pointer-events: none !important;
                         }
-                        /* Hide right-side up/down video switch arrows (^ v) */
+                        /* Hide right-side up/down video switch arrows (^ v) AND remove the 60px right-side black gutter reserved for them! */
                         .xgplayer-playswitch, .recommend-out-switch-btn,
                         [data-e2e="video-switch-prev-arrow"], [data-e2e="video-switch-next-arrow"] {
                           display: none !important;
+                        }
+                        [data-e2e="slideList"], .dy-quick-player-content {
+                          padding-right: 0 !important;
+                          padding-left: 0 !important;
                         }
                         #douyin-right-container, #root > div > div > main, main {
                           margin: 0 !important;
@@ -771,7 +810,7 @@ public partial class MainWindow : Window
 
                   const hideJunkOnce = () => {
                     try {
-                      if (!document.body) return;
+                      if (!document.body || window.__dyLiteResizing) return;
                       injectCSS();
 
                       // 1. Auto-close right-hand drawer (评论 | AI | TA的作品 | 相关推荐) on narrow viewports so video never gets squished

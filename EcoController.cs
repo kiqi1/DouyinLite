@@ -47,7 +47,8 @@ internal static class EcoController
     /// </summary>
     public static void SetEfficiencyMode(bool enable, CoreWebView2? core)
     {
-        ApplyEcoQoS(Process.GetCurrentProcess().Id, enable);
+        using var self = Process.GetCurrentProcess();
+        ApplyEcoQoS(self.Id, enable);
 
         if (core == null) return;
         try
@@ -87,7 +88,8 @@ internal static class EcoController
         try
         {
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, false);
-            EmptyWorkingSet(Process.GetCurrentProcess().Handle);
+            using var self = Process.GetCurrentProcess();
+            EmptyWorkingSet(self.Handle);
         }
         catch { }
 
@@ -117,7 +119,8 @@ internal static class EcoController
         int count = 0;
         try
         {
-            bytes += Process.GetCurrentProcess().WorkingSet64;
+            using var self = Process.GetCurrentProcess();
+            bytes += self.WorkingSet64;
             count++;
         }
         catch { }

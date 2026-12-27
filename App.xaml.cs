@@ -11,6 +11,7 @@ public partial class App : Application
     private Mutex? _instanceMutex;
     private EventWaitHandle? _wakeEvent;
     private CancellationTokenSource? _listenerCts;
+    private Task? _listenerTask;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -32,18 +33,25 @@ public partial class App : Application
         _listenerCts = new CancellationTokenSource();
         var token = _listenerCts.Token;
 
-        _ = Task.Run(() =>
+        _listenerTask = Task.Run(() =>
         {
             var handles = new WaitHandle[] { _wakeEvent, token.WaitHandle };
             while (!token.IsCancellationRequested)
             {
-                var idx = WaitHandle.WaitAny(handles);
-                if (idx != 0) break;
-                Dispatcher.BeginInvoke(() =>
+                try
                 {
-                    if (MainWindow is MainWindow mw)
-                        mw.BringToFrontAndWake();
-                });
+                    var idx = WaitHandle.WaitAny(handles);
+                    if (idx != 0) break;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (MainWindow is MainWindow mw)
+                            mw.BringToFrontAndWake();
+                    });
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
             }
         }, token);
 
@@ -55,10 +63,14 @@ public partial class App : Application
         try
         {
             _listenerCts?.Cancel();
+            _listenerTask?.Wait(TimeSpan.FromMilliseconds(300));
             _listenerCts?.Dispose();
             _wakeEvent?.Dispose();
-            _instanceMutex?.ReleaseMutex();
-            _instanceMutex?.Dispose();
+            if (_instanceMutex != null)
+            {
+                try { _instanceMutex.ReleaseMutex(); } catch (ApplicationException) { }
+                _instanceMutex.Dispose();
+            }
         }
         catch { }
         base.OnExit(e);

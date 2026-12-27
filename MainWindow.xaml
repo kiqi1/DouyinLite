@@ -302,8 +302,31 @@
 
         <!-- 4px seamless black resize gutter around WebView2 HwndHost so Left/Right/Bottom edges & corners stay resizable -->
         <Border x:Name="WebHostBorder" Grid.Row="1" Background="#FF000000" Padding="4,0,4,4">
-            <wv2:WebView2 x:Name="Web"
-                          DefaultBackgroundColor="Black"/>
+            <Grid>
+                <wv2:WebView2 x:Name="Web"
+                              DefaultBackgroundColor="Black"/>
+
+                <!-- Shown only while WebView2 is hidden during DeepSleep so users never see an unexplained black screen -->
+                <Border x:Name="SleepOverlay"
+                        Background="#FF0B0D14"
+                        Visibility="Collapsed"
+                        Cursor="Hand"
+                        MouseLeftButtonUp="SleepOverlay_Click">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse Width="10" Height="10" Fill="#FF87BEFF" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                        <TextBlock Text="已进入深度休眠"
+                                   Foreground="#FFE8ECF6"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"/>
+                        <TextBlock Text="内存与 GPU 已释放 · 点击任意处秒速恢复"
+                                   Foreground="#FF868EA8"
+                                   FontSize="12.5"
+                                   Margin="0,6,0,0"
+                                   HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
         </Border>
     </Grid>
 </Window>

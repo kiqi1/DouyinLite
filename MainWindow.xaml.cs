@@ -77,13 +77,19 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _avatarTimer;
 
     private CancellationTokenSource? _downloadCts;
+    private HwndSource? _hwndSource;
     private string? _lastSavedFilePath;
     private EcoState _ecoState = EcoState.Active;
     private int _ecoGeneration;
     private bool _wantSwipeMode = true;
+    private string _activeTab = "swipe";
     private bool _isDownloading;
     private bool _isSuspended;
     private bool _wasPlayingBeforeSleep;
+    private bool _isResizing;
+    private bool _isBackdropDisabled;
+    private bool _isAvatarRefreshing;
+    private bool _isTogglingMessage;
     private string _currentTitle = "";
     private string _lastAvatarUrl = "";
 
@@ -115,7 +121,11 @@ public partial class MainWindow : Window
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) };
 
         _ramTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        _ramTimer.Tick += (_, _) => UpdateEcoBadge();
+        _ramTimer.Tick += (_, _) =>
+        {
+            if (_ecoState != EcoState.DeepSleep)
+                UpdateEcoBadge();
+        };
 
         // Stage 1: Enter soft EcoQoS background 2s after losing focus (keeps DOM warm for 0ms resume!)
         _softEcoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -143,6 +153,7 @@ public partial class MainWindow : Window
             {
                 _lastSavedFilePath = null;
                 TxtDownloadLabel.Text = "下载";
+                BtnDownload.ToolTip = "下载当前播放视频 (Ctrl+D)";
             }
         };
 
@@ -228,6 +239,8 @@ public partial class MainWindow : Window
         SaveWindowSettings();
         _downloadCts?.Cancel();
         _downloadCts?.Dispose();
+        _hwndSource?.RemoveHook(WndProc);
+        _hwndSource = null;
         _ramTimer.Stop();
         _softEcoTimer.Stop();
         _deepSleepTimer.Stop();
@@ -250,8 +263,9 @@ public partial class MainWindow : Window
 
             SetBackdropEnabled(hwnd, true);
 
-            // Hook WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE to pause heavy Acrylic re-blur & JS DOM clean during drag for silky-smooth resizing
-            HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+            // Hook WM_SIZING / WM_MOVE / WM_EXITSIZEMOVE so only actual resize pauses Acrylic blur & JS DOM clean
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            _hwndSource?.AddHook(WndProc);
         }
         catch { }
     }
@@ -272,7 +286,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                int none = 1; // DWMSBT_NONE during live drag so DWM doesn't re-blur every 1px
+                int none = 1; // DWMSBT_NONE during live drag-resize so DWM doesn't re-blur every 1px
                 _ = DwmSetWindowAttribute(hwnd, 38, ref none, sizeof(int));
             }
         }
@@ -281,17 +295,38 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        const int WM_MOVE = 0x0003;
+        const int WM_SIZING = 0x0214;
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
-        if (msg == WM_ENTERSIZEMOVE)
+
+        if (msg == WM_ENTERSIZEMOVE || msg == WM_MOVE)
         {
-            SetBackdropEnabled(hwnd, false);
-            _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = true;");
+            if (SearchHistoryPopup.IsOpen)
+                SearchHistoryPopup.IsOpen = false;
+        }
+        else if (msg == WM_SIZING)
+        {
+            if (!_isResizing)
+            {
+                _isResizing = true;
+                _isBackdropDisabled = true;
+                SetBackdropEnabled(hwnd, false);
+                _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = true;");
+            }
         }
         else if (msg == WM_EXITSIZEMOVE)
         {
-            SetBackdropEnabled(hwnd, true);
-            _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = false;");
+            if (_isBackdropDisabled)
+            {
+                _isBackdropDisabled = false;
+                SetBackdropEnabled(hwnd, true);
+            }
+            if (_isResizing)
+            {
+                _isResizing = false;
+                _ = Web.CoreWebView2?.ExecuteScriptAsync("window.__dyLiteResizing = false; window.__dyLiteClean && window.__dyLiteClean();");
+            }
         }
         return IntPtr.Zero;
     }
@@ -427,12 +462,18 @@ public partial class MainWindow : Window
             }
         }
 
-        if (!manualSleep && IsActive && WindowState != WindowState.Minimized) return;
+        if (!manualSleep && IsActive && WindowState != WindowState.Minimized)
+        {
+            _ecoState = EcoState.Active;
+            UpdateEcoBadge();
+            return;
+        }
 
         var gen = ++_ecoGeneration;
         _ecoState = EcoState.DeepSleep;
 
-        // WebView2 requires Hidden before TrySuspendAsync() will freeze the renderer
+        // WebView2 requires Hidden before TrySuspendAsync() will freeze the renderer; show SleepOverlay so user never sees a blank black window
+        SleepOverlay.Visibility = Visibility.Visible;
         Web.Visibility = Visibility.Hidden;
         try { await core.ExecuteScriptAsync("document.querySelectorAll('video').forEach(v => v.pause());"); } catch { }
 
@@ -440,7 +481,10 @@ public partial class MainWindow : Window
         // Abort immediately if the user switched back while we were preparing to sleep!
         if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
         {
+            SleepOverlay.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
+            if (gen == _ecoGeneration) _ecoState = EcoState.Active;
+            UpdateEcoBadge();
             return;
         }
 
@@ -452,7 +496,10 @@ public partial class MainWindow : Window
                 await Task.Delay(120);
                 if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
                 {
+                    SleepOverlay.Visibility = Visibility.Collapsed;
                     Web.Visibility = Visibility.Visible;
+                    if (gen == _ecoGeneration) _ecoState = EcoState.Active;
+                    UpdateEcoBadge();
                     return;
                 }
                 _isSuspended = await core.TrySuspendAsync();
@@ -463,7 +510,10 @@ public partial class MainWindow : Window
         if (gen != _ecoGeneration || (!manualSleep && IsActive && WindowState != WindowState.Minimized))
         {
             if (_isSuspended) { try { core.Resume(); } catch { } _isSuspended = false; }
+            SleepOverlay.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
+            if (gen == _ecoGeneration) _ecoState = EcoState.Active;
+            UpdateEcoBadge();
             return;
         }
 
@@ -487,21 +537,22 @@ public partial class MainWindow : Window
         // 2. Always resume Chromium renderer and guarantee WebView2 is visible (prevents black screen!)
         try { core.Resume(); } catch { }
         _isSuspended = false;
+        SleepOverlay.Visibility = Visibility.Collapsed;
         Web.Visibility = Visibility.Visible;
 
         // 3. Switch Chromium back to Normal cache budget
         core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
 
-        // 4. Resume video frame seamlessly & make sure body opacity is never stuck at 0
-        try
+        // 4. Resume video frame seamlessly
+        if (_wasPlayingBeforeSleep)
         {
-            var resumeJs = _wasPlayingBeforeSleep
-                ? "document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe'); const v = document.querySelector('video[data-dy-resume=\"1\"]'); if (v) { delete v.dataset.dyResume; v.play().catch(() => {}); }"
-                : "document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');";
             _wasPlayingBeforeSleep = false;
-            await core.ExecuteScriptAsync($"(() => {{ {resumeJs} }})();");
+            try
+            {
+                await core.ExecuteScriptAsync("(() => { const v = document.querySelector('video[data-dy-resume=\"1\"]'); if (v) { delete v.dataset.dyResume; v.play().catch(() => {}); } })();");
+            }
+            catch { }
         }
-        catch { }
 
         UpdateEcoBadge();
     }
@@ -509,7 +560,16 @@ public partial class MainWindow : Window
     private async void EcoPill_Click(object sender, MouseButtonEventArgs e)
     {
         if (Web.CoreWebView2 == null || _isDownloading) return;
-        await EnterDeepSleepAsync();
+        if (_ecoState == EcoState.DeepSleep)
+            await WakeToActiveAsync();
+        else
+            await EnterDeepSleepAsync();
+    }
+
+    private async void SleepOverlay_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (Web.CoreWebView2 != null)
+            await WakeToActiveAsync();
     }
 
     private void UpdateEcoBadge()
@@ -603,7 +663,6 @@ public partial class MainWindow : Window
                     try {
                       if (mode === 'grid') {
                         window.__dyLiteWantSwipe = false;
-                        document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
                         const closeBtn = document.querySelector('[data-e2e="feed-close-icon"], .xgplayer-close, div[class*="closeIcon"], button[aria-label="关闭"]');
                         if (closeBtn && location.search.includes('modal_id=')) { closeBtn.click(); return 'closed_modal'; }
                         if (location.pathname.includes('/jingxuan') && !location.search.includes('modal_id=')) return 'already_grid';
@@ -622,12 +681,7 @@ public partial class MainWindow : Window
                           }
                           return false;
                         };
-                        if (hasVerticalPlayer()) {
-                          document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
-                          return 'already_swipe';
-                        }
-                        // Hide grid flash while instantaneously switching into vertical swipe feed
-                        document.documentElement && document.documentElement.classList.add('dy-lite-switching-swipe');
+                        if (hasVerticalPlayer()) return 'already_swipe';
 
                         // 1. Always click the exact "推荐" sidebar anchor (?recommend=1&from_nav=1)
                         const navLinks = Array.from(document.querySelectorAll('a[href*="recommend=1"], a[href*="from_nav=1"]'));
@@ -869,24 +923,28 @@ public partial class MainWindow : Window
                         }
                       }
 
-                      // 3. Remove small junk controls: 听抖音 / 点击推荐 / 消息(99+) / AI tab / ad & promo cards
+                      // 3. Remove small junk controls: 听抖音 / 点击推荐 / AI抖音 / ad & promo cards
+                      //    (Never match bare "AI" text so searching "ai" won't hide video tags/results!)
                       const items = document.querySelectorAll('button, span, a, div');
                       for (const el of items) {
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
                         if (!txt || txt.length > 24) continue;
-                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI') {
+                        if (txt === '听抖音' || txt === '点击推荐' || txt === 'AI抖音' || txt === '问问AI' || txt === '抖音AI') {
                           const box = el.closest('[class*="item"], [class*="float"], [class*="entry"], [class*="btn"], button, a') || el;
                           if (box.offsetHeight < 110 && box.offsetWidth < 220) {
                             box.style.setProperty('display', 'none', 'important');
                             box.dataset.dyCut = '1';
                           }
-                          // Also hide sibling floating AI icon button if this was its hover tooltip
+                          // Only hide sibling floating AI icon button if it is explicitly near the right edge
                           const next = box.nextElementSibling, prev = box.previousElementSibling;
                           for (const sib of [next, prev]) {
                             if (sib && sib.offsetWidth > 0 && sib.offsetWidth <= 70 && sib.offsetHeight <= 70 && sib.querySelector('svg')) {
-                              sib.style.setProperty('display', 'none', 'important');
-                              sib.dataset.dyCut = '1';
+                              const sr = sib.getBoundingClientRect();
+                              if (sr.right >= window.innerWidth - 90 && (sib.innerHTML || '').includes('ai')) {
+                                sib.style.setProperty('display', 'none', 'important');
+                                sib.dataset.dyCut = '1';
+                              }
                             }
                           }
                         } else if (txt.includes('为你找到以下结果') || txt.includes('问问AI智能总结内容')) {
@@ -963,11 +1021,14 @@ public partial class MainWindow : Window
 
                   window.__dyLiteClean = hideJunkOnce;
 
-                  let rafPending = false;
+                  // Debounced clean scheduler (220ms) prevents full-DOM layout thrashing on every playback frame!
+                  let cleanTimer = null;
                   const scheduleClean = () => {
-                    if (rafPending) return;
-                    rafPending = true;
-                    requestAnimationFrame(() => { rafPending = false; hideJunkOnce(); });
+                    if (cleanTimer || window.__dyLiteResizing) return;
+                    cleanTimer = setTimeout(() => {
+                      cleanTimer = null;
+                      requestAnimationFrame(hideJunkOnce);
+                    }, 220);
                   };
 
                   let started = false;
@@ -995,19 +1056,12 @@ public partial class MainWindow : Window
                   };
                   setTimeout(tryAutoUnmute, 600);
                   setTimeout(tryAutoUnmute, 1800);
-                  // Fast startup loop: jump to vertical swipe player the exact millisecond DOM is ready (no 500ms+ NavigationCompleted wait!)
+                  // Fast startup loop: jump to vertical swipe player the exact millisecond DOM is ready
                   const fastSwipeEnter = (tries) => {
-                    if (!window.__dyLiteWantSwipe) {
-                      document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
-                      return;
-                    }
+                    if (!window.__dyLiteWantSwipe) return;
                     const res = window.__dyLiteGo('swipe');
-                    if (res === 'already_swipe' || res === 'spa_recommend' || res === 'opened_card' || res === 'opened_img_card') {
-                      setTimeout(() => document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe'), 220);
-                      return;
-                    }
+                    if (res === 'already_swipe' || res === 'spa_recommend' || res === 'opened_card' || res === 'opened_img_card') return;
                     if (tries < 35) setTimeout(() => fastSwipeEnter(tries + 1), 90);
-                    else document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');
                   };
                   window.__dyLiteFastSwipe = () => fastSwipeEnter(0);
 
@@ -1033,7 +1087,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    try { await core.ExecuteScriptAsync("window.__dyLiteWantSwipe = false; document.documentElement && document.documentElement.classList.remove('dy-lite-switching-swipe');"); } catch { }
+                    try { await core.ExecuteScriptAsync("window.__dyLiteWantSwipe = false;"); } catch { }
                 }
                 await RefreshUserAvatarAsync();
             };
@@ -1094,7 +1148,9 @@ public partial class MainWindow : Window
         if (_ecoState != EcoState.Active || Web.Visibility != Visibility.Visible) await WakeToActiveAsync();
         var core = Web.CoreWebView2;
         if (core == null) return;
-        var mode = _wantSwipeMode ? "swipe" : "grid";
+        var mode = _activeTab == "grid" ? "grid" : "swipe";
+        _wantSwipeMode = mode == "swipe";
+        SetActiveTab(mode);
         try
         {
             var res = JsonSerializer.Deserialize<string>(
@@ -1114,20 +1170,17 @@ public partial class MainWindow : Window
     {
         if (_ecoState != EcoState.Active) await WakeToActiveAsync();
         var core = Web.CoreWebView2;
+        var targetTab = swipe ? "swipe" : "grid";
 
         // Clicking the already-active red pill refreshes instantly via SPA route (falls back to Navigate)
-        var alreadyOnThisTab = swipe
-            ? SwipeTabWrap.Background != Brushes.Transparent
-            : GridTabWrap.Background != Brushes.Transparent;
-
-        if (alreadyOnThisTab && core != null)
+        if (_activeTab == targetTab && core != null)
         {
             await RefreshActiveFeedAsync();
             return;
         }
 
         _wantSwipeMode = swipe;
-        SetActiveTab(swipe ? "swipe" : "grid");
+        SetActiveTab(targetTab);
         if (core == null) return;
         try
         {
@@ -1380,25 +1433,43 @@ public partial class MainWindow : Window
         if (_ecoState != EcoState.Active) await WakeToActiveAsync();
         if (Web.CoreWebView2 == null) return;
         const string js = """
-            (() => {
-              // 1. Prefer explicit login button attributes first
-              let btn = document.querySelector('[data-e2e="login-button"], [id*="login-button"], button[class*="login"], div[class*="login-button"]');
-              // 2. Use textContent (NOT innerText — innerText returns "" inside visibility:hidden #douyin-header!)
-              if (!btn) {
-                const all = Array.from(document.querySelectorAll('button, a, div[role="button"], #douyin-header div, #douyin-header span'));
-                btn = all.find(el => {
-                  const t = (el.textContent || '').trim();
-                  return t === '登录' || t === '立即登录' || t === '登录/注册' || t === '登录 / 注册';
-                });
+            (async () => {
+              const isLoginText = (t) => t === '登录' || t === '立即登录' || t === '登录/注册' || t === '登录 / 注册';
+              const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
+
+              // Wake lazy <pace-island> toolbar if login button hasn't hydrated yet on cold start
+              const findBtn = () => {
+                if (header) {
+                  let b = header.querySelector('[data-e2e="login-button"], [id*="login-button"], button[class*="login"], div[class*="login-button"]');
+                  if (!b) {
+                    const els = Array.from(header.querySelectorAll('button, a, div[role="button"], span, div'));
+                    b = els.find(el => el.childElementCount <= 1 && isLoginText((el.textContent || '').trim()));
+                  }
+                  if (b) return b;
+                }
+                return document.querySelector('[data-e2e="login-button"], [id*="login-button"]');
+              };
+
+              let btn = findBtn();
+              if (!btn && header) {
+                for (let i = 0; i < 12 && !btn; i++) {
+                  header.querySelectorAll('div').forEach(d => {
+                    const pk = Object.keys(d).find(k => k.startsWith('__reactProps'));
+                    if (pk && typeof d[pk]?.onMouseEnter === 'function') {
+                      try { d[pk].onMouseEnter({ target: d, currentTarget: d, type: 'mouseenter', persist() {} }); } catch (e) {}
+                    }
+                  });
+                  await new Promise(r => setTimeout(r, 80));
+                  btn = findBtn();
+                }
               }
+
               if (btn) {
-                // Walk up to clickable button/anchor if we matched an inner span
                 const clickable = btn.closest('button, a, [role="button"]') || btn;
-                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
                 if (typeof clickable.click === 'function') clickable.click();
+                else clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
                 return 'clicked';
               }
-              // 3. Fallback: trigger login via navigating to self profile if header button is gone
               return 'not_found';
             })();
             """;
@@ -1413,75 +1484,87 @@ public partial class MainWindow : Window
 
     private async void BtnMessage_Click(object sender, RoutedEventArgs e)
     {
-        if (_ecoState != EcoState.Active || Web.Visibility != Visibility.Visible)
-            await WakeToActiveAsync();
-        var core = Web.CoreWebView2;
-        if (core == null) return;
+        if (_isTogglingMessage) return;
+        _isTogglingMessage = true;
+        try
+        {
+            if (_ecoState != EcoState.Active || Web.Visibility != Visibility.Visible)
+                await WakeToActiveAsync();
+            var core = Web.CoreWebView2;
+            if (core == null) return;
 
-        // Toggle Douyin's native right-side slide-in 私信 drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM).
-        // Douyin lazy-mounts [data-e2e="im-entry"] on two nested onMouseEnter handlers (header toolbar -> 消息 UL),
-        // then invoking React onClick on [data-e2e="something-button"] slides open/closed the native 356px IM drawer.
-        const string dmJs = """
-            (async () => {
-              const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
-              if (!header) return 'not_found';
+            // Toggle Douyin's native right-side slide-in 私信 drawer inside the SAME WebView2 (0 extra processes / 0 extra RAM).
+            // Douyin lazy-mounts [data-e2e="im-entry"] on two nested onMouseEnter handlers (header toolbar -> 消息 UL),
+            // then invoking React onClick on [data-e2e="something-button"] slides open/closed the native 356px IM drawer.
+            const string dmJs = """
+                (async () => {
+                  const header = document.querySelector('#douyin-header, [data-e2e="douyin-header"], header#douyin-header');
+                  if (!header) return 'not_found';
 
-              const fireReactEnter = (el) => {
-                if (!el) return;
-                const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
-                if (pk && typeof el[pk]?.onMouseEnter === 'function') {
-                  try { el[pk].onMouseEnter({ target: el, currentTarget: el, type: 'mouseenter', persist() {} }); } catch (e) {}
-                }
-                el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
-                el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, view: window }));
-              };
+                  const fireReactEnter = (el) => {
+                    if (!el) return;
+                    const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
+                    if (pk && typeof el[pk]?.onMouseEnter === 'function') {
+                      try { el[pk].onMouseEnter({ target: el, currentTarget: el, type: 'mouseenter', persist() {} }); } catch (e) {}
+                    }
+                    el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, view: window }));
+                  };
 
-              let entry = header.querySelector('[data-e2e="im-entry"]');
+                  let entry = header.querySelector('[data-e2e="im-entry"]');
 
-              // Lazy-hydrate <pace-island> & mount [data-e2e="im-entry"] on first click (instant on subsequent clicks)
-              if (!entry) {
-                for (let i = 0; i < 40 && !entry; i++) {
-                  const wakeBoxes = Array.from(header.querySelectorAll('div')).filter(d => {
-                    const pk = Object.keys(d).find(k => k.startsWith('__reactProps'));
-                    return pk && typeof d[pk]?.onMouseEnter === 'function' && /消息|私信/.test(d.textContent || '');
-                  });
-                  wakeBoxes.forEach(fireReactEnter);
+                  // Lazy-hydrate <pace-island> & mount [data-e2e="im-entry"] on first click (instant on subsequent clicks)
+                  if (!entry) {
+                    for (let i = 0; i < 40 && !entry; i++) {
+                      const wakeBoxes = Array.from(header.querySelectorAll('div')).filter(d => {
+                        const pk = Object.keys(d).find(k => k.startsWith('__reactProps'));
+                        return pk && typeof d[pk]?.onMouseEnter === 'function' && /消息|私信/.test(d.textContent || '');
+                      });
+                      wakeBoxes.forEach(fireReactEnter);
 
-                  const msgUls = Array.from(header.querySelectorAll('ul, li')).filter(u => {
-                    const t = (u.textContent || '').replace(/\s+/g, '');
-                    return /^\d*\+?(?:消息|私信)\d*\+?$/.test(t);
-                  });
-                  for (const u of msgUls) {
-                    fireReactEnter(u);
-                    if (u.firstElementChild) fireReactEnter(u.firstElementChild);
+                      const msgUls = Array.from(header.querySelectorAll('ul, li')).filter(u => {
+                        const t = (u.textContent || '').replace(/\s+/g, '');
+                        return /^\d*\+?(?:消息|私信)\d*\+?$/.test(t);
+                      });
+                      for (const u of msgUls) {
+                        fireReactEnter(u);
+                        if (u.firstElementChild) fireReactEnter(u.firstElementChild);
+                      }
+
+                      entry = header.querySelector('[data-e2e="im-entry"]');
+                      if (entry) break;
+                      await new Promise(r => setTimeout(r, 100));
+                    }
                   }
 
-                  entry = header.querySelector('[data-e2e="im-entry"]');
-                  if (entry) break;
-                  await new Promise(r => setTimeout(r, 100));
-                }
-              }
+                  if (!entry) return 'not_found';
 
-              if (!entry) return 'not_found';
+                  const nodes = [entry.querySelector('[data-e2e="something-button"]'), entry, ...entry.querySelectorAll('*')].filter(Boolean);
+                  const clickNode = nodes.find(el => {
+                    const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
+                    return pk && typeof el[pk]?.onClick === 'function';
+                  });
 
-              const nodes = [entry.querySelector('[data-e2e="something-button"]'), entry, ...entry.querySelectorAll('*')].filter(Boolean);
-              const clickNode = nodes.find(el => {
-                const pk = Object.keys(el).find(k => k.startsWith('__reactProps'));
-                return pk && typeof el[pk]?.onClick === 'function';
-              });
+                  if (clickNode) {
+                    const pk = Object.keys(clickNode).find(k => k.startsWith('__reactProps'));
+                    clickNode[pk].onClick({ target: clickNode, currentTarget: clickNode, type: 'click', stopPropagation() {}, preventDefault() {}, persist() {} });
+                    return 'toggled';
+                  }
 
-              if (clickNode) {
-                const pk = Object.keys(clickNode).find(k => k.startsWith('__reactProps'));
-                clickNode[pk].onClick({ target: clickNode, currentTarget: clickNode, type: 'click', stopPropagation() {}, preventDefault() {}, persist() {} });
-                return 'toggled';
-              }
-
-              const fallback = entry.querySelector('[data-e2e="something-button"]') || entry;
-              if (typeof fallback.click === 'function') fallback.click();
-              return 'toggled';
-            })();
-            """;
-        try { await core.ExecuteScriptAsync(dmJs); } catch { }
+                  const fallback = entry.querySelector('[data-e2e="something-button"]') || entry;
+                  if (typeof fallback.click === 'function') fallback.click();
+                  return 'toggled';
+                })();
+                """;
+            var res = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(dmJs));
+            if (res == "not_found")
+                BtnLogin_Click(sender, e);
+        }
+        catch { }
+        finally
+        {
+            _isTogglingMessage = false;
+        }
     }
 
     private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
@@ -1490,15 +1573,16 @@ public partial class MainWindow : Window
         Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = false, ArgumentList = { _downloadDir } });
     }
 
-    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F5) { Web.CoreWebView2?.Reload(); e.Handled = true; }
+        if (e.Key == Key.F5) { e.Handled = true; await RefreshActiveFeedAsync(); }
         else if (e.Key == Key.L && Keyboard.Modifiers == ModifierKeys.Control) { TxtSearch.Focus(); TxtSearch.SelectAll(); e.Handled = true; }
-        else if (e.Key == Key.D && Keyboard.Modifiers == ModifierKeys.Control) { _ = DownloadCurrentVideoAsync(); e.Handled = true; }
+        else if (e.Key == Key.D && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; await DownloadCurrentVideoAsync(); }
     }
 
     private void SetActiveTab(string tab)
     {
+        _activeTab = tab;
         var accent = (Brush)FindResource("AccentGrad");
         var muted = (Brush)FindResource("TextMuted");
         var isGrid = tab == "grid";
@@ -1517,8 +1601,10 @@ public partial class MainWindow : Window
 
     private async Task RefreshUserAvatarAsync()
     {
+        if (_isAvatarRefreshing) return;
         var core = Web.CoreWebView2;
         if (core == null) return;
+        _isAvatarRefreshing = true;
 
         // Strictly detect ONLY the signed-in user's own profile avatar (never DM sender avatars!)
         const string avatarJs = """
@@ -1547,8 +1633,12 @@ public partial class MainWindow : Window
                   return JSON.stringify({ loggedIn: true, url: avatar.currentSrc || avatar.src || '' });
                 }
 
-                const btns = Array.from(header.querySelectorAll('button, a, div'));
-                const hasLoginBtn = btns.some(b => ['登录', '立即登录'].includes((b.textContent || '').trim()));
+                const btns = Array.from(header.querySelectorAll('button, a, div, span'));
+                const hasLoginBtn = btns.some(b => {
+                  if (b.childElementCount > 1) return false;
+                  const t = (b.textContent || '').trim();
+                  return t === '登录' || t === '立即登录' || t === '登录/注册' || t === '登录 / 注册';
+                });
                 return JSON.stringify({ loggedIn: false, hasLoginBtn, url: '' });
               } catch (e) {
                 return JSON.stringify({ loggedIn: false, url: '' });
@@ -1568,17 +1658,25 @@ public partial class MainWindow : Window
                 if (string.Equals(url, _lastAvatarUrl, StringComparison.Ordinal)) return;
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
 
-                using var resp = await _http.GetAsync(uri);
+                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                req.Headers.Referrer = new Uri(OriginUrl);
+                var ua = core.Settings.UserAgent;
+                if (!string.IsNullOrWhiteSpace(ua)) req.Headers.TryAddWithoutValidation("User-Agent", ua);
+
+                using var resp = await _http.SendAsync(req);
                 if (!resp.IsSuccessStatusCode) return;
                 var bytes = await resp.Content.ReadAsByteArrayAsync();
                 if (bytes.Length < 100 || bytes.Length > 2_000_000) return;
 
                 var bmp = new System.Windows.Media.Imaging.BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 64;
-                bmp.StreamSource = new MemoryStream(bytes);
-                bmp.EndInit();
+                using (var ms = new MemoryStream(bytes))
+                {
+                    bmp.BeginInit();
+                    bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 64;
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                }
                 bmp.Freeze();
 
                 _lastAvatarUrl = url;
@@ -1594,14 +1692,19 @@ public partial class MainWindow : Window
             }
         }
         catch { }
+        finally
+        {
+            _isAvatarRefreshing = false;
+        }
     }
 
     private void SyncActiveTab(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
         if (url.Contains("/search/", StringComparison.OrdinalIgnoreCase)) SetActiveTab("search");
-        else if (url.Contains("modal_id=", StringComparison.OrdinalIgnoreCase) || url.Contains("/video/", StringComparison.OrdinalIgnoreCase)) SetActiveTab("swipe");
-        else if (url.Contains("/jingxuan", StringComparison.OrdinalIgnoreCase) && !_wantSwipeMode) SetActiveTab("grid");
+        else if (url.Contains("/follow", StringComparison.OrdinalIgnoreCase) || url.Contains("/user/", StringComparison.OrdinalIgnoreCase)) SetActiveTab("other");
+        else if (url.Contains("modal_id=", StringComparison.OrdinalIgnoreCase) || url.Contains("/video/", StringComparison.OrdinalIgnoreCase) || url.Contains("recommend=1", StringComparison.OrdinalIgnoreCase)) SetActiveTab("swipe");
+        else if (url.Contains("/jingxuan", StringComparison.OrdinalIgnoreCase)) SetActiveTab("grid");
     }
 
     private static bool IsDisallowedSection(string uri)
@@ -1751,12 +1854,14 @@ public partial class MainWindow : Window
         }
         catch { }
 
+        var vid = ExtractVideoId(pageUrl);
         if (string.IsNullOrEmpty(url))
         {
             lock (_captureLock)
             {
                 var m = _captured
-                    .OrderByDescending(v => !string.IsNullOrEmpty(pageUrl) && v.PageUrl == pageUrl)
+                    .OrderByDescending(v => !string.IsNullOrEmpty(vid) && ExtractVideoId(v.PageUrl) == vid)
+                    .ThenByDescending(v => !string.IsNullOrEmpty(pageUrl) && v.PageUrl == pageUrl)
                     .ThenByDescending(v => v.CapturedAt)
                     .ThenByDescending(v => v.ContentLength)
                     .FirstOrDefault();
@@ -1765,7 +1870,6 @@ public partial class MainWindow : Window
         }
 
         if (string.IsNullOrEmpty(url)) { FlashDownload("未捕获", true); return; }
-        var vid = ExtractVideoId(pageUrl);
         var baseName = string.IsNullOrEmpty(vid) ? title : $"{title}_{vid}";
         await DownloadToFileAsync(url, MakeUniquePath(Path.Combine(_downloadDir, SanitizeFileName(baseName) + ".mp4")));
     }

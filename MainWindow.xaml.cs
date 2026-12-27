@@ -697,20 +697,21 @@ public partial class MainWindow : Window
                           clip-path: inset(100%) !important;
                           pointer-events: none !important;
                         }
-                        /* When user clicks top-bar 私信 button, unclip ONLY the IM popover/drawer at top-right */
+                        /* When user clicks top-bar 私信 button, restore full-width header layout invisibly so IM popover spawns at native top-right */
                         html.dy-lite-im-open #douyin-header,
                         html.dy-lite-im-open [data-e2e="douyin-header"],
                         html.dy-lite-im-open header#douyin-header {
-                          top: 4px !important;
-                          left: auto !important;
-                          right: 16px !important;
-                          width: auto !important;
+                          top: 0 !important;
+                          left: 0 !important;
+                          right: 0 !important;
+                          width: 100vw !important;
+                          max-width: 100vw !important;
                           height: 1px !important;
                           min-width: 0 !important;
                           max-height: none !important;
                           overflow: visible !important;
                           opacity: 1 !important;
-                          visibility: visible !important;
+                          visibility: hidden !important;
                           clip-path: none !important;
                           pointer-events: none !important;
                           background: transparent !important;
@@ -1426,12 +1427,8 @@ public partial class MainWindow : Window
               const target = findImBtn();
               if (!target) return 'not_found';
 
-              // Unclip header container at top-right BEFORE firing hover/click so Semi Popover / IM drawer gets real top-right coordinates!
+              // Restore full-width header layout invisibly (do NOT show the raw header button itself!)
               html.classList.add('dy-lite-im-open');
-              target.classList.add('dy-lite-im-keep');
-              if (target.parentElement && target.parentElement !== header) {
-                target.parentElement.classList.add('dy-lite-im-keep');
-              }
 
               const fireOpen = () => {
                 try {
@@ -1445,33 +1442,41 @@ public partial class MainWindow : Window
                 } catch (e) {}
               };
 
+              const clampPanel = (p) => {
+                p.classList.add('dy-lite-im-keep');
+                const r = p.getBoundingClientRect();
+                if (r.right > window.innerWidth - 8 || r.left < 8 || r.top < 4 || r.top > window.innerHeight - 100) {
+                  p.style.setProperty('position', 'fixed', 'important');
+                  p.style.setProperty('top', '10px', 'important');
+                  p.style.setProperty('right', '14px', 'important');
+                  p.style.setProperty('left', 'auto', 'important');
+                  p.style.setProperty('transform', 'none', 'important');
+                  p.style.setProperty('max-height', 'calc(100vh - 24px)', 'important');
+                  p.style.setProperty('z-index', '2147483647', 'important');
+                }
+              };
+
               const fixPanels = () => {
                 try {
-                  // Keep any dropdown/drawer rendered inside #douyin-header visible
+                  // 1. Find any opened IM/chat/popover panel inside #douyin-header (size >= 200x160 so we never unhide small nav icons)
                   if (header) {
-                    header.querySelectorAll('[class*="im"], [class*="IM"], [class*="chat"], [class*="Chat"], [class*="popover"], [class*="Popover"], [role="dialog"]').forEach(p => {
-                      p.classList.add('dy-lite-im-keep');
+                    const candidates = Array.from(header.querySelectorAll('div, section, aside'));
+                    for (const p of candidates) {
+                      if (p === header || p.contains(target) && p.offsetHeight < 140) continue;
                       const r = p.getBoundingClientRect();
-                      if (r.width > 180 && r.height > 150 && (r.left < 0 || r.top < 0 || r.right > window.innerWidth + 10)) {
-                        p.style.setProperty('position', 'fixed', 'important');
-                        p.style.setProperty('top', '8px', 'important');
-                        p.style.setProperty('right', '12px', 'important');
-                        p.style.setProperty('left', 'auto', 'important');
-                        p.style.setProperty('transform', 'none', 'important');
-                        p.style.setProperty('z-index', '2147483647', 'important');
+                      if (r.width >= 200 && r.width <= 960 && r.height >= 160) {
+                        const cs = getComputedStyle(p);
+                        if (cs.position === 'fixed' || cs.position === 'absolute' || /im|chat|popover|dropdown|drawer|panel|dialog/i.test(p.className || '')) {
+                          clampPanel(p);
+                        }
                       }
-                    });
+                    }
                   }
-                  // Also rescue any body portal popover that spawned offscreen
-                  document.querySelectorAll('.semi-portal > *, body > div[class*="popover"], body > div[class*="im"], body > div[class*="chat"]').forEach(p => {
+                  // 2. Also clamp any portal popover in document.body so it never clips off the right edge
+                  document.querySelectorAll('.semi-portal > *, body > div[class*="popover"], body > div[class*="im"], body > div[class*="chat"], [role="dialog"]').forEach(p => {
                     const r = p.getBoundingClientRect();
-                    if (r.width > 180 && r.height > 150 && (r.left < -20 || r.top < -20 || r.right > window.innerWidth + 20)) {
-                      p.style.setProperty('position', 'fixed', 'important');
-                      p.style.setProperty('top', '8px', 'important');
-                      p.style.setProperty('right', '12px', 'important');
-                      p.style.setProperty('left', 'auto', 'important');
-                      p.style.setProperty('transform', 'none', 'important');
-                      p.style.setProperty('z-index', '2147483647', 'important');
+                    if (r.width >= 200 && r.width <= 960 && r.height >= 160) {
+                      clampPanel(p);
                     }
                   });
                 } catch (e) {}
@@ -1480,8 +1485,9 @@ public partial class MainWindow : Window
               requestAnimationFrame(() => {
                 fireOpen();
                 setTimeout(fixPanels, 60);
-                setTimeout(fixPanels, 220);
-                setTimeout(fixPanels, 500);
+                setTimeout(fixPanels, 180);
+                setTimeout(fixPanels, 420);
+                setTimeout(fixPanels, 800);
               });
 
               if (!window.__dyLiteImEscBound) {

@@ -12,6 +12,19 @@
 
 ---
 
+## 界面预览 / Screenshots
+
+### 播放与滑动模式 / Player & Swipe Mode
+![DouyinLite Swipe Mode](docs/screenshots/swipe-mode.png)
+
+### 选看模式 / Grid Mode (`选看`)
+![DouyinLite Grid Mode](docs/screenshots/grid-mode.png)
+
+### 搜索页面 / Search Mode（已去除「直播」标签）
+![DouyinLite Search Mode](docs/screenshots/search-mode.png)
+
+---
+
 ## 功能清单 / Features
 
 ### 核心体验

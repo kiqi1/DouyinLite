@@ -754,9 +754,10 @@ public partial class MainWindow : Window
                         [data-e2e="video-switch-prev-arrow"], [data-e2e="video-switch-next-arrow"] {
                           display: none !important;
                         }
+                        #slidelist [data-e2e="slideList"], #douyin-right-container [data-e2e="slideList"],
                         [data-e2e="slideList"], .dy-quick-player-content {
-                          padding-right: 0 !important;
-                          padding-left: 0 !important;
+                          padding-right: 0px !important;
+                          padding-left: 0px !important;
                         }
                         #douyin-right-container, #root > div > div > main, main {
                           margin: 0 !important;
@@ -930,7 +931,11 @@ public partial class MainWindow : Window
                         }
                       });
 
-                      // 6. Remove only rounded corners on the immediate <video> wrapper chain (keeps layout padding, arrows, and overflow intact!)
+                      // 6. Remove 60px right black bar on [data-e2e="slideList"] & strip rounded corners on immediate <video> wrapper chain
+                      document.querySelectorAll('[data-e2e="slideList"], .dy-quick-player-content').forEach(sl => {
+                        sl.style.setProperty('padding-right', '0px', 'important');
+                        sl.style.setProperty('padding-left', '0px', 'important');
+                      });
                       document.querySelectorAll('video').forEach(v => {
                         const r = v.getBoundingClientRect();
                         if (r.height > window.innerHeight * 0.55 && r.width > window.innerWidth * 0.35) {

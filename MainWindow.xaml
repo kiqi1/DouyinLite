@@ -8,6 +8,7 @@
         MinWidth="700"
         MinHeight="460"
         WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
         Background="Transparent"
         Foreground="#FFF4F6FB"
         FontFamily="Microsoft YaHei UI, Segoe UI"

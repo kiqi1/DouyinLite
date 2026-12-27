@@ -244,6 +244,10 @@ public partial class MainWindow : Window
             int dark = 1;
             _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
 
+            // Keep native Windows 11 rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
+            int round = 2;
+            _ = DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+
             // Enable native Windows 11 Acrylic frosted glass (DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_TRANSIENTWINDOW = 3)
             int acrylic = 3;
             int hr = DwmSetWindowAttribute(hwnd, 38, ref acrylic, sizeof(int));

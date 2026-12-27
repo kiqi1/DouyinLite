@@ -88,7 +88,7 @@ dotnet publish -c Release -r win-x64 --no-self-contained -o ./publish
 Get-FileHash .\DouyinLite.exe -Algorithm SHA256
 
 # 校验 GitHub 云端构建溯源（需 GitHub CLI）
-gh attestation verify .\DouyinLite.exe --repo kiqi1/DouyinLite
+gh attestation verify .\DouyinLite.exe --repo kiqih420/DouyinLite
 ```
 
 ---

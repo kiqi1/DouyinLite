@@ -979,7 +979,7 @@ public partial class MainWindow : Window
 
                       // 3. Remove small junk controls: 听抖音 / 点击推荐 / 识别画面 / AI抖音 / ad & promo cards
                       //    (Never match bare "AI" text so searching "ai" won't hide video tags/results!)
-                      const items = document.querySelectorAll('button, span, a, div');
+                      const items = document.querySelectorAll('button, span, a, div, p');
                       for (const el of items) {
                         if (el.childElementCount > 1 || el.dataset.dyCut === '1') continue;
                         const txt = (el.textContent || '').trim();
@@ -1007,6 +1007,29 @@ public partial class MainWindow : Window
                             const tab = el.closest('span, li, div, a, button') || el;
                             tab.style.setProperty('display', 'none', 'important');
                             tab.dataset.dyCut = '1';
+                          }
+                        } else if (txt === '全部' && location.pathname.startsWith('/search/')) {
+                          // Hide the horizontal search sub-tag pill bar ("全部 壁纸 视频 图片 ...")
+                          const r = el.getBoundingClientRect();
+                          if (r.top > 35 && r.top < 160 && r.height > 14 && r.height <= 44 && r.width < 90) {
+                            let row = el;
+                            for (let k = 0; k < 4; k++) {
+                              const p = row.parentElement;
+                              if (!p || p.tagName === 'BODY' || p.tagName === 'MAIN' || p.id === 'douyin-right-container') break;
+                              if (p.offsetHeight <= 48 && p.offsetWidth >= 200) row = p;
+                              else break;
+                            }
+                            if (row !== el && row.offsetWidth >= 200) {
+                              row.style.setProperty('display', 'none', 'important');
+                              row.dataset.dyCut = '1';
+                            }
+                          }
+                        } else if (txt === '相关搜索' && location.pathname.startsWith('/search/')) {
+                          // Hide "相关搜索" card (rendered as <p> inside .search-result-card)
+                          const card = el.closest('.search-result-card') || el.parentElement?.parentElement;
+                          if (card && card.tagName !== 'BODY' && card.tagName !== 'MAIN' && card.offsetWidth <= 450) {
+                            card.style.setProperty('display', 'none', 'important');
+                            card.dataset.dyCut = '1';
                           }
                         } else if (txt.includes('为你找到以下结果') || txt.includes('问问AI智能总结内容')) {
                           let row = el;

@@ -1,5 +1,25 @@
 # Changelog / 更新日志
 
+## v3.4.0 (2026-12-27)
+
+### 中文
+#### 新增
+- **静默后台自动更新（SHA-256 校验）**：
+  - 启动 15 秒后及运行期间每 6 小时静默检查 `kiqih420/DouyinLite` 最新 GitHub Release；
+  - 发现新版本后在后台下载 `DouyinLite.exe` 与 `SHA256SUMS.txt`（严格校验仓库来源前缀、PE `MZ` 文件头与 SHA-256 哈希，任一不符立即放弃并清理）；
+  - 全程零弹窗、零打断，验证通过的版本会在下次关闭软件时由隐藏辅助脚本原子替换（含 `.bak` 回滚保护），再次打开即为最新版；
+  - 可在 `%LOCALAPPDATA%\DouyinLite\settings.json` 中将 `"AutoUpdateEnabled"` 设为 `false` 关闭自动更新。
+
+### English
+#### Added
+- **Silent background auto-updater (SHA-256 verified)**:
+  - Quietly checks `kiqih420/DouyinLite` latest GitHub Release 15s after launch and every 6 hours while active;
+  - Downloads both `DouyinLite.exe` and `SHA256SUMS.txt`, strictly verifying repository origin prefix, PE `MZ` header, and SHA-256 checksum before staging;
+  - Zero popups and zero mid-session interruptions — swaps the binary atomically on exit (with `.bak` rollback safety) so the next launch is automatically updated;
+  - Set `"AutoUpdateEnabled": false` in `%LOCALAPPDATA%\DouyinLite\settings.json` to opt out.
+
+---
+
 ## v3.3.0 (2026-12-27)
 
 ### 中文

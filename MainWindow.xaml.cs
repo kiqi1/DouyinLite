@@ -75,6 +75,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _deepSleepTimer;
     private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _avatarTimer;
+    private readonly DispatcherTimer _updateTimer;
 
     private CancellationTokenSource? _downloadCts;
     private HwndSource? _hwndSource;
@@ -163,6 +164,15 @@ public partial class MainWindow : Window
             if (_ecoState == EcoState.Active)
                 await RefreshUserAvatarAsync();
         };
+
+        // Silent background auto-update check: first run 15s after launch, then every 6 hours while active
+        _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        _updateTimer.Tick += async (_, _) =>
+        {
+            _updateTimer.Interval = TimeSpan.FromHours(6);
+            if (_settings.AutoUpdateEnabled && _ecoState == EcoState.Active)
+                await AutoUpdater.CheckAndStageAsync(_http);
+        };
     }
 
     private void ApplyWindowSettings()
@@ -231,6 +241,9 @@ public partial class MainWindow : Window
     {
         EnableDarkTitleBar();
         UpdateMaximizedPadding();
+        AutoUpdater.CleanupStaleStage();
+        if (_settings.AutoUpdateEnabled)
+            _updateTimer.Start();
         await InitWebViewAsync();
     }
 
@@ -246,7 +259,10 @@ public partial class MainWindow : Window
         _deepSleepTimer.Stop();
         _toastTimer.Stop();
         _avatarTimer.Stop();
+        _updateTimer.Stop();
         _http.Dispose();
+        if (_settings.AutoUpdateEnabled)
+            AutoUpdater.ApplyStagedOnExit();
     }
 
     private void EnableDarkTitleBar()

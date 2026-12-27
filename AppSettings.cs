@@ -5,8 +5,8 @@ namespace DouyinLite;
 
 internal sealed class AppSettings
 {
-    public double Width { get; set; } = 1180;
-    public double Height { get; set; } = 780;
+    public double Width { get; set; } = 1452;
+    public double Height { get; set; } = 852;
     public double? Left { get; set; }
     public double? Top { get; set; }
     public bool IsMaximized { get; set; }

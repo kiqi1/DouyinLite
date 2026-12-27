@@ -640,6 +640,8 @@ public partial class MainWindow : Window
                     if (Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var u))
                     {
                         var host = u.Host;
+                        var path = u.AbsolutePath;
+
                         foreach (var blocked in BlockedHosts)
                         {
                             if (host.Equals(blocked, StringComparison.OrdinalIgnoreCase) ||
@@ -648,6 +650,24 @@ public partial class MainWindow : Window
                                 e.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
                                 return;
                             }
+                        }
+
+                        // Block live-room follow popup feeds & live video streams so floating live popups never appear
+                        // (Keep live.douyin.com/ucenter/security/storage-bridge untouched for session cookies.)
+                        if (path.StartsWith("/webcast/web/feed/", StringComparison.OrdinalIgnoreCase) ||
+                            path.StartsWith("/webcast/room/", StringComparison.OrdinalIgnoreCase) ||
+                            path.StartsWith("/webcast/im/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var empty = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"data\":[],\"extra\":{\"now\":0},\"status_code\":0}"));
+                            e.Response = core.Environment.CreateWebResourceResponse(empty, 200, "OK", "Content-Type: application/json; charset=utf-8");
+                            return;
+                        }
+
+                        if (host.EndsWith(".douyinliving.com", StringComparison.OrdinalIgnoreCase) ||
+                            (host.StartsWith("pull-", StringComparison.OrdinalIgnoreCase) && host.Contains("douyincdn.com", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            e.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
+                            return;
                         }
                     }
                 }
@@ -859,6 +879,12 @@ public partial class MainWindow : Window
                         [class*="listen-douyin"], [class*="ai-search"], [class*="ai-douyin"], [class*="aiDouyin"],
                         [class*="ai-entry"], [class*="aiEntry"], [class*="ai-float"], [class*="aiFloat"],
                         [aria-label*="AI抖音"], [title*="AI抖音"],
+                        /* Hide floating mini live-room popups / PiP windows (never hide .live-detail-portal-anchor-wrapper or [data-e2e="live-avatar"]!) */
+                        [class*="mini-live"], [class*="miniLive"], [class*="liveMini"], [class*="live-player-mini"],
+                        [class*="live-float"], [class*="liveFloat"], [class*="live-pip"], [class*="livePip"],
+                        [class*="webcast-float"], [class*="webcastFloat"], [class*="webcast-pop"], [class*="webcastPop"],
+                        [data-e2e*="live-float"], [data-e2e*="live-mini"], [data-e2e*="live-pip"],
+                        iframe[src*="live.douyin.com/"]:not([src*="storage-bridge"]),
                         a[href*="live.douyin.com"], a[href*="oceanengine.com"],
                         a[href*="ad.toutiao.com"], a[href*="game.douyin.com"], a[href*="ai.douyin.com"] {
                           display: none !important;
@@ -1031,12 +1057,39 @@ public partial class MainWindow : Window
                         }
                       });
 
-                      // 4. Hide non-login promo dialogs (keep login modal 100% untouched)
-                      document.querySelectorAll('[role="dialog"], [class*="modal"]').forEach(m => {
-                        if (m.dataset.dyCut === '1') return;
+                      // 4. Hide non-login promo dialogs AND any floating mini live-room popup window (keep login modal & IM drawer untouched)
+                      //    Query only dialogs, modals, body-level portals, and live/pip/float/mini candidates to avoid full-DOM getComputedStyle churn.
+                      document.querySelectorAll('[role="dialog"], [class*="modal"], body > div, .semi-portal > div, [class*="live" i], [class*="webcast" i], [class*="pip" i], [class*="mini" i], [class*="float" i]').forEach(m => {
+                        if (m.dataset.dyCut === '1' || m.id === 'douyin-right-container' || m.id === 'slidelist' || m.id === 'root') return;
+                        if (m.classList.contains('live-detail-portal-anchor-wrapper')) return;
+                        if (m.closest('#douyin-header, .JOMNV4X6, [class*="ooDIsmJk"]')) return;
+                        const cs = getComputedStyle(m);
+                        const isFloating = cs.position === 'fixed' || cs.position === 'absolute';
+                        const isDialog = m.getAttribute('role') === 'dialog' || /modal/i.test((m.className || '').toString());
+                        if (!isFloating && !isDialog) return;
+
+                        const r = m.getBoundingClientRect();
+                        // Kill floating mini live-room card/PiP popups (rounded box hovering over the video)
+                        if (isFloating && r.width >= 160 && r.width <= 960 && r.height >= 100 && r.height <= 640 && parseInt(cs.zIndex || '0', 10) >= 10) {
+                          const html = m.innerHTML || '';
+                          const isLivePopup = !m.querySelector('#slidelist') &&
+                            !/登录|扫码|验证码|手机号|私信|消息列表/.test((m.textContent || '').slice(0, 140)) &&
+                            (
+                              /live\.douyin\.com|douyinliving\.com|pull-(?:flv|hls|fmp4|ts)-|webcast\/room|live-room|mini-live|liveMini/i.test(html) ||
+                              (m.querySelector('video') && !m.closest('[data-e2e="feed-active-video"]') && (m.textContent || '').includes('直播'))
+                            );
+                          if (isLivePopup) {
+                            m.querySelectorAll('video').forEach(v => { try { v.pause(); v.src = ''; } catch (e) {} });
+                            m.style.setProperty('display', 'none', 'important');
+                            m.dataset.dyCut = '1';
+                            return;
+                          }
+                        }
+
+                        if (!isDialog) return;
                         const txt = (m.textContent || '').slice(0, 140);
                         if (/登录|扫码|验证码|手机号/.test(txt)) return;
-                        if (/下载抖音客户端|桌面端|壁纸|立即体验|打开客户端|青年模式/.test(txt)) {
+                        if (/下载抖音客户端|桌面端|壁纸|立即体验|打开客户端|青年模式|进入直播间/.test(txt)) {
                           m.style.setProperty('display', 'none', 'important');
                           m.dataset.dyCut = '1';
                         }
@@ -1099,6 +1152,14 @@ public partial class MainWindow : Window
             core.NavigationStarting += (_, e) =>
             {
                 if (IsDisallowedSection(e.Uri)) e.Cancel = true;
+            };
+            core.FrameNavigationStarting += (_, e) =>
+            {
+                if (e.Uri.Contains("live.douyin.com", StringComparison.OrdinalIgnoreCase) &&
+                    !e.Uri.Contains("storage-bridge", StringComparison.OrdinalIgnoreCase))
+                {
+                    e.Cancel = true;
+                }
             };
             core.NavigationCompleted += async (_, e) =>
             {
